@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 190 98">
+<defs>
+<linearGradient id="paint" x2="0" y2="1"><stop stop-color="white"/><stop offset=".38" stop-color="#f6f5f0"/><stop offset=".48" stop-color="#c0c5c5"/><stop offset=".6" stop-color="white"/><stop offset=".91" stop-color="#b0b9ba"/><stop offset="1" stop-color="#484f50"/></linearGradient>
+<linearGradient id="glass" x2=".9" y2=".6"><stop stop-color="#9caeb7"/><stop offset=".5" stop-color="#374249"/><stop offset="1" stop-color="#131b21"/></linearGradient>
+<radialGradient id="hub"><stop stop-color="#283035"/><stop offset=".38" stop-color="#d1d4d3"/><stop offset=".6" stop-color="#778084"/><stop offset=".7" stop-color="#fafafa"/><stop offset=".73" stop-color="#232829"/><stop offset="1" stop-color="#101314"/></radialGradient>
+<g id="wheel"><ellipse rx="16" ry="17" fill="#141619"/><ellipse cx="4" rx="13" ry="16" fill="url(#hub)"/><path stroke="#353739" stroke-width="2" d="M4-10V10M-4 0H12M-2-7L10 7M-2 7L10-7"/></g>
+</defs>
+<ellipse cx="95" cy="81" rx="89" ry="8" opacity=".18"/>
+<path fill="#212426" d="M10 56L168 48L178 72L153 81L22 80Z"/>
+<use href="#wheel" x="150" y="65"/><use href="#wheel" x="42" y="72"/>
+<path fill="url(#paint)" stroke="#919899" stroke-width="1.2" d="M7 70L10 50Q14 43 47 38L76 19Q84 13 130 16Q140 17 160 34L176 38L182 58L178 68L168 69Q164 43 149 48Q136 50 135 72L83 78Q79 53 62 58Q52 61 51 79L12 78Z"/>
+<path fill="url(#glass)" d="M47 40L78 20L102 19L79 39ZM84 39L107 19H120L121 37ZM126 19L134 21L154 34L126 37Z"/>
+<path fill="#fff" opacity=".28" d="M74 24L90 20L64 39L53 39ZM108 21L115 21L97 37L88 37Z"/>
+<path stroke="#889293" fill="none" d="M84 42L88 68L133 64M123 40L123 65M157 36L156 44"/>
+<path stroke="#535758" stroke-width="3" stroke-linecap="round" d="M110 43h6M137 41h6"/>
+<path fill="#171f24" d="M9 56L46 57L38 72L13 71Z"/>
+<path stroke="#798183" stroke-width="2" d="M12 60H41M13 64H39M14 68H36"/>
+<path fill="#e8faff" stroke="#747d81" d="M37 54L60 47L54 55L43 59Z"/>
+<path fill="#ffc237" d="M16 64H36V71H16ZM85 55L136 50V53L85 58Z"/>
+<path fill="#c13b22" d="M168 39L177 41L179 48H173Z"/>
+<path fill="#1c2529" d="M80 44Q77 34 94 36L93 42Z"/>
+<use href="#wheel" x="66" y="76"/><use href="#wheel" x="151" y="66"/>
+</svg>
