@@ -3,6 +3,17 @@ CREATE TABLE IF NOT EXISTS riders(id text primary key,created timestamptz defaul
 CREATE TABLE IF NOT EXISTS drivers(id text primary key, name text not null,vehicle text unique not null,car text not null,city text not null,lat float8 not null,lng float8 not null,modes text[] not null,review boolean default false,seen bigint, secret text);
 CREATE TABLE IF NOT EXISTS quotes(id uuid primary key,rider text references riders,data jsonb not null);
 CREATE TABLE IF NOT EXISTS trips(id uuid primary key,rider text references riders,quote uuid unique references quotes,driver text references drivers,mode text not null check(mode in ('AC','NON_AC')),state text not null check(state in ('SEARCHING','ACCEPTED','MOVING_TO_PICKUP','ARRIVED','IN_TRIP','CANCELLED_FREE','CANCELLED_PAID','COMPLETED')),otp text not null,attempts int default 0,blocked float8,progress float8,best float8,start float8,ac boolean,tip int,fee int default 0,created timestamptz default now());
+CREATE TABLE IF NOT EXISTS accounts(id text primary key references riders, email text unique not null, name text not null, salt text not null, password text not null);
+CREATE TABLE IF NOT EXISTS sessions(token text primary key, rider text references accounts, expires timestamptz not null);
+CREATE TABLE IF NOT EXISTS login_limits(email text primary key,hits int not null, reset_at timestamptz not null);
+ALTER TABLE trips DROP CONSTRAINT IF EXISTS trips_mode_check;
+ALTER TABLE trips ADD CONSTRAINT trips_mode_check CHECK(mode IN ('AC','NON_AC','AUTO','BIKE'));
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS payment text not null default 'cash';
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS paid boolean not null default false;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS order_id text;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS payment_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS payment_unique ON trips(payment_id);
+CREATE UNIQUE INDEX IF NOT EXISTS order_unique ON trips(order_id);
 CREATE UNIQUE INDEX IF NOT EXISTS active_rider ON trips(rider) WHERE state NOT IN ('CANCELLED_FREE','CANCELLED_PAID','COMPLETED');
 CREATE UNIQUE INDEX IF NOT EXISTS active_driver ON trips(driver) WHERE state NOT IN ('CANCELLED_FREE','CANCELLED_PAID','COMPLETED');
 CREATE TABLE IF NOT EXISTS offers(trip uuid references trips,driver text references drivers,expires float8,primary key(trip,driver));
