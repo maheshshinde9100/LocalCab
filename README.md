@@ -6,7 +6,7 @@
 
 Next.js App Router · TypeScript · PostgreSQL · MapLibre · Three.js
 
-[Product tour](#product-tour) · [Architecture](#architecture) · [Trip lifecycle](#trip-lifecycle) · [Local setup](#local-setup) · [Deployment](#deployment)
+[Product tour](#product-tour) · [Razorpay checkout](#razorpay-checkout) · [Architecture](#architecture) · [Trip lifecycle](#trip-lifecycle) · [Local setup](#local-setup) · [Deployment](#deployment)
 
 </div>
 
@@ -84,6 +84,19 @@ These are sample rates from [the fare model](lib/model.ts). The app rounds dista
 Sign up with a name, email and password. Rider accounts use salted scrypt password hashes, login attempt limits and revocable 30-day sessions. The arrival code is separate from account authentication. Once the driver marks arrival, the assigned driver sees a four-digit code. Only the signed-in rider who booked the trip can submit it.
 
 Razorpay checkout opens after completion or a paid cancellation. The server creates an INR order from the final stored fare or fee, reuses the order on retries, verifies the checkout signature and fetches the payment to confirm the order, currency, amount and captured status. Reopening checkout reconciles a previously captured payment. The demo accepts only test keys. Never commit keys or use live credentials in a demo.
+
+## Razorpay checkout
+
+This walkthrough follows a **₹145 auto ride in Nashik**. The browser test used Razorpay test mode and a dummy mobile number. No money moved.
+
+![Razorpay checkout requesting contact details for a completed Nashik ride](docs/screenshots/razorpay-checkout.png)
+
+| Choose a payment method | Simulate the bank response |
+| :--- | :--- |
+| [![Razorpay Netbanking options with Canara Bank](docs/screenshots/razorpay-options.png)](docs/screenshots/razorpay-options.png) | [![Razorpay demo bank with Success and Failure controls](docs/screenshots/razorpay-bank.png)](docs/screenshots/razorpay-bank.png) |
+| The rider selects **Netbanking** and chooses Canara Bank. | The test selects **Success** to exercise the payment callback. |
+
+The [checkout test](tests/checkout.mjs) passed when LocalCab displayed **Payment confirmed**. The [payment service](lib/payments.ts) checks the signature and verifies that Razorpay captured exactly 14,500 paise against the stored order.
 
 ## Architecture
 
