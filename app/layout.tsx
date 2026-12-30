@@ -2,10 +2,11 @@ import "@fontsource-variable/manrope";
 import "@fontsource-variable/space-grotesk";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
+import "./rider.css";
 export const metadata = {
   icons: { icon: "/icon.svg" },
   title: "LocalCab — City rides",
-  description: "Book and track local cabs in Pune and Mumbai.",
+  description: "Book and track rides across Maharashtra.",
   referrer: "no-referrer",
 };
 export const viewport = { themeColor: "#f8f7ef" };
