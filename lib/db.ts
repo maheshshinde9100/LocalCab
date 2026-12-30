@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import { schema } from "./schema";
-import { places, type City } from "./model";
+import { places, cityNames } from "./model";
 export const demo =
   !process.env.DATABASE_URL || process.env.DEMO_MODE === "true";
 type Query = (sql: string, params?: unknown[]) => Promise<any[]>;
@@ -33,24 +33,41 @@ async function connect(): Promise<Transaction> {
   }
   if (demo)
     await tx(async (q) => {
-      for (const city of ["Pune", "Mumbai"] as City[]) {
+      for (const [index, city] of cityNames.entries()) {
         const p = places(city)[0];
         for (const [i, name] of [
           "Amit Patil",
           "Sameer Kale",
           "Ravi Shinde",
+          "Kiran More",
+          "Ajay Pawar",
+          "Rahul Shah",
+          "Jay Jadhav",
         ].entries()) {
           await q(
             "INSERT INTO drivers(id,name,vehicle,car,city,lat,lng,modes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text[]) ON CONFLICT DO NOTHING",
             [
               city + i,
               name,
-              (city === "Pune" ? "MH 12" : "MH 02") + " KV 318" + i,
-              ["Swift Dzire", "Hyundai Aura", "Toyota Etios"][i],
+              index < 2 && i < 3
+                ? (city === "Pune" ? "MH 12" : "MH 02") + " KV 318" + i
+                : "MH " +
+                  String(index + 1).padStart(2, "0") +
+                  " LC " +
+                  (3100 + index * 10 + i),
+              [
+                "Swift Dzire",
+                "Hyundai Aura",
+                "Toyota Etios",
+                "Bajaj RE",
+                "TVS King",
+                "Honda Shine",
+                "Hero Splendor",
+              ][i],
               city,
               p.lat + 0.002 * (i + 1),
               p.lng - 0.002,
-              "{AC,NON_AC}",
+              i < 3 ? "{AC,NON_AC}" : i < 5 ? "{AUTO}" : "{BIKE}",
             ],
           );
         }

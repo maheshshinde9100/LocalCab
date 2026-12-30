@@ -40,7 +40,8 @@ test("locked fares, stall, rematch, OTP, AC, safety and completion", async () =>
   await act("ping", { point: pickup });
   await act("arrive");
   assert.ok((await act("verify", { otp: "0000" })).error);
-  await act("verify", { otp: next.otp });
+  assert.equal((await read()).otp, undefined);
+  await act("verify", { otp: (await call("inbox")).otp });
   await act("ac", { on: false });
   assert.equal((await read()).mode, "NON_AC");
   await assert.rejects(act("ac", { on: true }));
@@ -100,7 +101,7 @@ test("AC deadline and share expiry are enforced by the server", async () => {
   await act("accept");
   await act("ping", { point: pickup });
   await act("arrive");
-  await act("verify", { otp: trip.otp });
+  await act("verify", { otp: (await call("inbox")).otp });
   const { token } = await act("share");
   await transaction(async (sql) => {
     await sql("UPDATE trips SET start=start-180001 WHERE id=$1", [id]);

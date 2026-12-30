@@ -2,15 +2,28 @@
 
 # LocalCab
 
-**A rider-first cab booking application for Pune and Mumbai**
+**A rider-first cab booking application across Maharashtra**
 
 Next.js App Router · TypeScript · PostgreSQL · MapLibre · Three.js
 
-[Product tour](#product-tour) · [Architecture](#architecture) · [Trip lifecycle](#trip-lifecycle) · [Local setup](#local-setup) · [Deployment](#deployment)
+[Product tour](#product-tour) · [Razorpay checkout](#razorpay-checkout) · [Architecture](#architecture) · [Trip lifecycle](#trip-lifecycle) · [Local setup](#local-setup) · [Deployment](#deployment)
 
 </div>
 
-![Desktop booking screen showing the Pune Railway Station to Koregaon Park route, two cabin prices and the five-minute fare lock](docs/screenshots/desktop.png)
+![Desktop booking screen showing the Pune Railway Station to Koregaon Park route, four vehicle prices and the five-minute fare lock](docs/screenshots/desktop.png)
+
+## Service areas
+
+Choose from 51 Maharashtra locations, including Mumbai, Pune, Nagpur, Nashik, Thane, Navi Mumbai, Pimpri-Chinchwad, Chhatrapati Sambhajinagar, Kolhapur and Solapur. The [city directory](lib/model.ts) supplies local reference points. Listed cities have demo vehicles. Real availability depends on online drivers and local service approvals.
+
+<details>
+<summary>All 51 supported locations</summary>
+
+Ahilyanagar, Akola, Alibag, Amravati, Badlapur, Baramati, Beed, Bhandara, Bhiwandi, Bhusawal, Buldhana, Chandrapur, Chhatrapati Sambhajinagar, Dharashiv, Dhule, Gadchiroli, Gondia, Hingoli, Ichalkaranji, Jalgaon, Jalna, Kalyan-Dombivli, Karad, Kolhapur, Latur, Lonavala, Malegaon, Mira-Bhayandar, Mumbai, Nagpur, Nanded, Nandurbar, Nashik, Navi Mumbai, Oros, Palghar, Panvel, Parbhani, Pimpri-Chinchwad, Pune, Ratnagiri, Sangli, Satara, Shirdi, Solapur, Thane, Ulhasnagar, Vasai-Virar, Wardha, Washim, Yavatmal.
+
+</details>
+
+The person on the map represents your device location when permission is granted. Confirm the pickup before booking. A saved stop or map pin works without GPS. The app sends location searches to Photon and route coordinates to OSRM.
 
 ## Why I built LocalCab
 
@@ -32,7 +45,7 @@ The screens below follow a demo ride from **Pune Railway Station to Koregaon Par
 
 <table>
   <thead>
-    <tr><th width="33%">Choose a cabin</th><th width="34%">Check AC at pickup</th><th width="33%">Share or escalate</th></tr>
+    <tr><th width="33%">Choose a ride</th><th width="34%">Check AC at pickup</th><th width="33%">Share or escalate</th></tr>
   </thead>
   <tbody>
     <tr valign="top">
@@ -42,6 +55,15 @@ The screens below follow a demo ride from **Pune Railway Station to Koregaon Par
     </tr>
   </tbody>
 </table>
+
+<details>
+<summary>Rider registration and login in Nagpur</summary>
+
+![Sign up from the Nagpur route screen](docs/screenshots/signup.png)
+
+![Log in to an existing rider account](docs/screenshots/login.png)
+
+</details>
 
 ### How the fare changes
 
@@ -55,7 +77,26 @@ For the 3.7 km example above, the rider books AC for ₹124. If the AC is off an
 | Tax at 5% | ₹6 | ₹5 |
 | **Total** | **₹124** | **₹99** |
 
-These are sample rates from [the fare model](lib/model.ts). The app rounds distance charges and tax to whole rupees. Payments and post-trip tips are recorded as cash. LocalCab does not transfer funds.
+These are sample rates from [the fare model](lib/model.ts). The app rounds distance charges and tax to whole rupees. Riders choose cash or Razorpay before booking. Optional post-trip tips remain cash only.
+
+### Accounts and online payments
+
+Sign up with a name, email and password. Rider accounts use salted scrypt password hashes, login attempt limits and revocable 30-day sessions. The arrival code is separate from account authentication. Once the driver marks arrival, the assigned driver sees a four-digit code. Only the signed-in rider who booked the trip can submit it.
+
+Razorpay checkout opens after completion or a paid cancellation. The server creates an INR order from the final stored fare or fee, reuses the order on retries, verifies the checkout signature and fetches the payment to confirm the order, currency, amount and captured status. Reopening checkout reconciles a previously captured payment. The demo accepts only test keys. Never commit keys or use live credentials in a demo.
+
+## Razorpay checkout
+
+This walkthrough follows a **₹145 auto ride in Nashik**. The browser test used Razorpay test mode and a dummy mobile number. No money moved.
+
+![Razorpay checkout requesting contact details for a completed Nashik ride](docs/screenshots/razorpay-checkout.png)
+
+| Choose a payment method | Simulate the bank response |
+| :--- | :--- |
+| [![Razorpay Netbanking options with Canara Bank](docs/screenshots/razorpay-options.png)](docs/screenshots/razorpay-options.png) | [![Razorpay demo bank with Success and Failure controls](docs/screenshots/razorpay-bank.png)](docs/screenshots/razorpay-bank.png) |
+| The rider selects **Netbanking** and chooses Canara Bank. | The test selects **Success** to exercise the payment callback. |
+
+The [checkout test](tests/checkout.mjs) passed when LocalCab displayed **Payment confirmed**. The [payment service](lib/payments.ts) checks the signature and verifies that Razorpay captured exactly 14,500 paise against the stored order.
 
 ## Architecture
 
@@ -74,11 +115,13 @@ flowchart TB
         W["Alert delivery worker"]
     end
     R -->|"Bookings and reports"| API
-    D -->|"Offers, GPS and OTP"| API
+    D -->|"Offers, GPS and arrival"| API
     C -->|"Read-only token"| API
     API -->|"Server-sent events"| R
     API -->|"Public trip updates"| C
     API --> S
+    API -->|"Orders and payment verification"| Pay["Razorpay"]
+    API -->|"Accounts and sessions"| DB
     S -->|"Driving route"| OSRM["OSRM"]
     S <-->|"Transactions"| DB[("PostgreSQL")]
     DB -->|"Pending tickets"| W
@@ -100,6 +143,8 @@ flowchart TB
 
 ```mermaid
 erDiagram
+    RIDERS ||--o| ACCOUNTS : registers
+    ACCOUNTS ||--o{ SESSIONS : opens
     RIDERS ||--o{ QUOTES : requests
     RIDERS ||--o{ TRIPS : books
     QUOTES ||--o| TRIPS : prices
@@ -134,7 +179,7 @@ stateDiagram-v2
     MOVING_TO_PICKUP --> CANCELLED_PAID : Cancel before stall
     ARRIVED --> CANCELLED_PAID : Cancel after arrival
     CANCELLED_PAID --> [*]
-    ARRIVED --> IN_TRIP : Correct pickup OTP
+    ARRIVED --> IN_TRIP : Rider enters valid code
     IN_TRIP --> COMPLETED : Driver finishes
     COMPLETED --> [*]
 ```
@@ -143,16 +188,17 @@ stateDiagram-v2
 
 **Live tracking.** The driver screen publishes GPS while open. Rider and contact screens receive snapshots approximately every 1.8 seconds. The contact view omits the pickup OTP, prices and private incident details. Anyone with the link can follow the active ride until the link expires.
 
-**Offline evidence.** The service worker caches a receipt page. The browser stores the latest active trip ID, OTP, driver, vehicle, route endpoints, fare and start time locally. The app removes that receipt when it observes trip closure. Use a private device. Reporting and escalation require connectivity.
+**Offline evidence.** The service worker caches a receipt page. The browser stores the latest active trip ID, driver, vehicle, route endpoints and fare locally. It adds the verified ride code and start time once the rider starts the trip. The app removes that receipt when it observes trip closure. Use a private device. Reporting and escalation require connectivity.
 
 ## Routes
 
 | Path | Access | Purpose |
 | --- | --- | --- |
-| `/` | Rider | Select Pune or Mumbai, place pins, compare cabins and book |
-| `/rides` | Rider session | Reopen rides from this browser |
+| `/` | Rider | Select a city and pickup, then compare AC, Non-AC, Auto and Bike |
+| `/login`, `/signup` | Public | Sign in or register a rider account |
+| `/rides` | Rider session | Reopen rides from your account |
 | `/trip/[id]` | Booking owner | Track, rematch, verify AC, share, report and tip |
-| `/driver` | Driver key or local demo | Respond to offers, share GPS, verify OTP and complete rides |
+| `/driver` | Driver key or local demo | Respond to offers, share GPS, display the pickup code and complete rides |
 | `/track/[token]` | Valid link | Follow an active ride without signing in |
 | `/dispute/[id]` | Booking owner | Print the original quote and incident history |
 | `/api` | Scoped by action | Submit JSON actions through POST or receive an event stream through GET |
@@ -168,16 +214,16 @@ npm ci
 npm run dev
 ```
 
-When trying the pull request before merge, run `git switch rebuild/next-mobility` after cloning and before installing packages. Open [localhost:3000](http://localhost:3000). Run only one server per embedded database. Local data persists in `.data/`.
+Open [localhost:3000](http://localhost:3000). Run only one server per embedded database. Local data persists in `.data/`.
 
 ### Try a complete ride
 
-1. Choose a city, pickup and destination. Select **AC Cab** and book while the quote is valid.
+1. Sign up or log in. Choose a city, pickup and destination. Select **AC Cab** and book while the quote is valid.
 2. Select **Open demo driver** in the same browser. Accept the offer and leave the rider tab open.
-3. Select **Simulate drive to pickup**, mark arrival and enter the OTP from the rider screen.
+3. Select **Simulate drive to pickup**, mark arrival and read the driver’s code. Enter that code on the rider screen and select **Start ride**.
 4. Return to the rider screen. Report that AC is off to see the lower fare, then open **Safety & sharing**.
 5. Open the tracking link in a private window. Report an extra cash request and inspect the printable summary.
-6. Complete the ride from the driver tab. Check that the link has expired and the rider can now record a cash tip.
+6. Complete the ride from the driver tab. Pay using the method chosen at booking. Check that the link has expired and the rider can now record a cash tip.
 
 To test a stall separately, accept an offer and leave the driver stationary for over 150 seconds before arrival. Choose **Cancel free & rematch** on the rider screen.
 
@@ -187,9 +233,10 @@ To test a stall separately, accept an offer and leave the driver stationary for 
 | --- | --- |
 | `npm test` | Transaction tests using disposable PostgreSQL and a mocked webhook |
 | `npm run build` | Production compilation, TypeScript checks and page generation |
+| `node tests/checkout.mjs` | Opens a test-mode Razorpay checkout for a completed Nashik auto ride. Set `TEST_BANK=1` to exercise the simulated bank success path |
 | `node tests/browser.mjs` | Edge walkthrough covering rider, driver, anonymous tracking, offline receipt, safety, tipping and dispute printing |
 
-Leave `DATABASE_URL` unset for tests. For the browser walkthrough, install Microsoft Edge and run `npm run dev -- -H localhost -p 3056` in a separate terminal. Use a fresh demo database because the test completes a ride and flags a vehicle. Screenshots are written to `test-results/`.
+Leave `DATABASE_URL` unset for tests. For the browser walkthrough, install Microsoft Edge and run `npm run dev -- -H localhost -p 3056` in a separate terminal. Use a fresh demo database because the test creates a demo account, completes a ride and flags a vehicle. Screenshots are written to `test-results/`.
 
 ## Deployment
 
@@ -197,6 +244,7 @@ Run a persistent Node server behind HTTPS with a dedicated PostgreSQL database. 
 
 | Variable | Configuration |
 | --- | --- |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Matched gateway credentials. Use test mode locally and automatic capture. The secret stays on the server. |
 | `DATABASE_URL` | PostgreSQL connection string. Use TLS for a remote database. Omitting it enables the local embedded demo. |
 | `OPS_WEBHOOK_URL` | HTTPS endpoint for high-priority alerts. Deduplicate by the `Idempotency-Key` header. Without an endpoint, tickets stay in the database. |
 | `ROUTING_URL` | OSRM base URL without a trailing slash. The demo defaults to the public routing service. |
@@ -209,11 +257,11 @@ npm run driver -- "Driver Name" "MH 12 AB 1234" "Swift Dzire" Pune "AC,NON_AC"
 npm start
 ```
 
-The driver command reads the root `.env` file and prints the access key once. Store it privately. Use `AC` or `NON_AC` for a single cabin opt-in. Drivers open `/driver`, enter the key and allow location access.
+The driver command reads the root `.env` file and prints the access key once. Store it privately. Use `AC`, `NON_AC`, `AUTO` or `BIKE` for a single service. Drivers open `/driver`, enter the key and allow location access.
 
 ### Operational limits
 
-- Rider history is tied to a browser cookie. Clearing it removes access to previous trips. Legacy MongoDB data is not imported.
+- Sign in again to recover account history. Email ownership checks and password recovery are not configured. Legacy MongoDB data is not imported.
 - Keep the rider screen open during matching and the driver tab active for GPS. Street tiles come from OpenFreeMap. A diagram replaces unavailable tiles. Only demo mode permits estimated distances when routing fails.
 - A failed AC check requires manual vehicle review before AC dispatch can resume. The sample fares and fees need local validation before commercial use.
 - Support tickets retain up to 20 recent driver GPS points. Failed deliveries retry while the server runs. A ticket does not contact emergency services.

@@ -1,3 +1,4 @@
+import { cityNames } from "../lib/model";
 import { randomBytes, createHash } from "node:crypto";
 import { z } from "zod";
 import { transaction, demo } from "../lib/db";
@@ -8,8 +9,8 @@ async function provision() {
       z.string().min(2),
       z.string().min(4),
       z.string().min(2),
-      z.enum(["Pune", "Mumbai"]),
-      z.enum(["AC", "NON_AC", "AC,NON_AC"]),
+      z.enum(cityNames),
+      z.enum(["AC", "NON_AC", "AC,NON_AC", "AUTO", "BIKE"]),
     ])
     .parse(process.argv.slice(2));
   const key = randomBytes(32).toString("hex");

@@ -98,7 +98,13 @@ export default function Street({
   driver,
   points = [],
   onPick,
+  person,
+  locate,
+  vehicle,
 }: {
+  person?: Point;
+  locate?: () => void;
+  vehicle: string;
   a: Place;
   b: Place;
   path?: number[][];
@@ -134,8 +140,8 @@ export default function Street({
       ],
       {
         padding: {
-          left: offset + w * 0.2,
-          right: w * 0.2,
+          left: offset + w * (w < 500 ? 0.235 : 0.2),
+          right: w * (w < 500 ? 0.26 : 0.2),
           top: h * 0.26,
           bottom: h * 0.21,
         },
@@ -311,6 +317,16 @@ export default function Street({
   const start = project(a),
     end = project(b);
   const position = ([x, y]: number[]) => ({ left: x + "%", top: y + "%" });
+  const vehiclePosition = () => {
+    if (!driver) return position([start[0] - 3, start[1] + 6]);
+    const [x, y] = project(driver);
+    if (person) {
+      const [px, py] = project(person);
+      if (Math.abs(px - x) < 6 && Math.abs(py - y) < 9)
+        return { left: "calc(" + x + "% + 40px)", top: y + "%" };
+    }
+    return position([x, y]);
+  };
   const line = (arr: number[][]) =>
     arr.map(([lng, lat]) => project({ lng, lat }).join(",")).join(" ");
   const route =
@@ -375,14 +391,75 @@ export default function Street({
       </div>
       <div
         className="moving"
+        hidden={
+          vehicle === "AUTO" || vehicle === "BIKE" || (!!person && !driver)
+        }
         ref={car}
-        style={position(
-          driver ? project(driver) : [start[0] - 3, start[1] + 6],
-        )}
+        style={vehiclePosition()}
       >
         <img src="/cab.svg" alt="Cab" />
       </div>
+      {(vehicle === "AUTO" || vehicle === "BIKE") && (!person || driver) && (
+        <img
+          className="moving twoWheeler"
+          alt={vehicle}
+          src={"/" + vehicle.toLowerCase() + ".svg"}
+          style={vehiclePosition()}
+        />
+      )}
+      {person && (
+        <div
+          className="personPin"
+          role="img"
+          aria-label="Your GPS location"
+          style={position(project(person))}
+        >
+          <svg viewBox="0 0 38 54" width="38" height="54">
+            <ellipse
+              cx="19"
+              cy="49"
+              rx="15"
+              ry="4"
+              fill="#174739"
+              opacity=".27"
+            />
+            <path
+              d="M14 29L13 46M24 29L25 46"
+              stroke="#123b35"
+              strokeLinecap="round"
+              strokeWidth="7"
+            />
+            <path
+              d="M6 31Q5 16 15 16H23Q33 16 32 31"
+              fill="#086c5e"
+              stroke="#07564c"
+              strokeWidth="6"
+              strokeLinecap="round"
+            />
+            <rect x="11" y="15" width="16" height="19" fill="#16a289" rx="5" />
+            <circle cx="19" cy="9" r="8" fill="#f7b281" />
+            <path d="M11 10Q9 -2 20 1Q29 1 27 11L23 5L12 8" fill="#263632" />
+          </svg>
+        </div>
+      )}
       <div className="controls">
+        {locate && (
+          <button
+            aria-label="Locate me"
+            onClick={() => {
+              locate();
+              if (person && live && map.current) {
+                map.current.easeTo({
+                  center: xy(person),
+                  zoom: 16,
+                  offset: [-(host.current?.offsetLeft || 0) / 2, 0],
+                });
+              }
+            }}
+          >
+            <Crosshair />
+          </button>
+        )}
         <button onClick={() => setPitch(!pitch)}>
           <Layers size={18} />
           {pitch ? "2D" : "3D"}
@@ -394,7 +471,7 @@ export default function Street({
           <Minus />
         </button>
         <button aria-label="Centre route" onClick={() => fit()}>
-          <Crosshair />
+          Fit
         </button>
       </div>
       <small className="credits">

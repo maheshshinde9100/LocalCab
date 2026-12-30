@@ -1,5 +1,7 @@
+import { authenticate, identify, logout } from "@/lib/auth";
+import { payment, paymentMode } from "@/lib/payments";
 import { NextRequest, NextResponse, after } from "next/server";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { ZodError } from "zod";
 import { deliver, service, Problem } from "@/lib/service";
 import { demo } from "@/lib/db";
@@ -23,25 +25,78 @@ export async function POST(req: NextRequest) {
     !req.headers.get("content-type")?.startsWith("application/json")
   )
     return NextResponse.json({ error: "Access denied" }, { status: 403 });
-  const rider = req.cookies.get("lc")?.value || randomBytes(32).toString("hex");
+  const session = req.cookies.get("session")?.value || "";
+  const guest = req.cookies.get("lc")?.value || randomBytes(32).toString("hex");
   try {
     const body = await req.json();
     const key =
       body?.op === "inbox" && typeof body.key === "string"
         ? body.key
         : req.cookies.get("driver")?.value || "";
+    const op = body?.op;
+    const secure = req.nextUrl.protocol === "https:";
+    if (op === "logout") {
+      await logout(session);
+      const res = NextResponse.json({ data: {} });
+      for (const cookie of ["session", "lc", "driver"])
+        res.cookies.delete(cookie);
+      return res;
+    }
+    if (op === "login" || op === "signup") {
+      const { token, user } = await authenticate(body);
+      await logout(session);
+      const res = NextResponse.json({ data: user });
+      res.cookies.set("session", token, {
+        ...options,
+        secure,
+        maxAge: 2592000,
+      });
+      return res;
+    }
+    const account = await identify(session);
+    const rider =
+      account?.id ??
+      "guest:" + createHash("sha256").update(guest).digest("hex");
+    const driverOp = [
+      "inbox",
+      "ping",
+      "accept",
+      "decline",
+      "arrive",
+      "finish",
+    ].includes(op);
+    if (
+      !account &&
+      !["init", "quote"].includes(op) &&
+      !(driverOp && !demo && key)
+    )
+      return NextResponse.json(
+        { error: "Log in to continue" },
+        { status: 401 },
+      );
+    if (op === "book" && body.payment === "razorpay" && !paymentMode())
+      throw new Problem("Online payment is unavailable");
     const data =
-      body?.op === "init" ? { demo } : await service(rider, key, body);
+      op === "init"
+        ? {
+            demo,
+            user: account ? { name: account.name, email: account.email } : null,
+            payments: paymentMode(),
+          }
+        : ["checkout", "confirmPayment"].includes(op)
+          ? await payment(rider, body)
+          : await service(rider, key, body);
     if (body?.op === "help")
       after(() => deliver().catch(() => console.error("Alert pending")));
     const res = NextResponse.json(
       { data },
       { status: data?.error ? 400 : 200 },
     );
-    res.cookies.set("lc", rider, {
-      ...options,
-      secure: req.nextUrl.protocol === "https:",
-    });
+    if (!req.cookies.has("lc"))
+      res.cookies.set("lc", guest, {
+        ...options,
+        secure: req.nextUrl.protocol === "https:",
+      });
     if (body.op === "inbox" && body.key !== undefined)
       res.cookies.set("driver", key, {
         ...options,
@@ -65,7 +120,7 @@ export async function POST(req: NextRequest) {
 }
 export async function GET(req: NextRequest) {
   if (!allowed(req)) return new Response(null, { status: 403 });
-  const rider = req.cookies.get("lc")?.value || "";
+  const session = req.cookies.get("session")?.value || "";
   const { searchParams: p } = req.nextUrl;
   const input = p.has("token")
     ? { op: "track", token: p.get("token") }
@@ -79,6 +134,9 @@ export async function GET(req: NextRequest) {
         );
       try {
         while (!stop && !req.signal.aborted) {
+          const rider = p.has("token") ? "" : (await identify(session))?.id;
+          if (!p.has("token") && !rider)
+            throw new Problem("Log in to view this ride");
           const data = await service(rider, "", input);
           if (stop || req.signal.aborted) break;
           send(data);

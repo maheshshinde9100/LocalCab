@@ -13,8 +13,6 @@ import {
   MapPin,
   Navigation,
   ShieldCheck,
-  Snowflake,
-  Wind,
   X,
   Printer,
   Share2,
@@ -33,6 +31,8 @@ import {
   type Point,
   type City,
 } from "@/lib/model";
+import { Account, Checkout, CityPicker, type User } from "./controls";
+import { cityNames, modes, distance } from "@/lib/model";
 import Street from "./map";
 async function api(op: string, args: object = {}) {
   const res = await fetch("/api", {
@@ -52,7 +52,8 @@ const gps = () =>
       { timeout: 5000, maximumAge: 10000, enableHighAccuracy: true },
     ),
   );
-const label = (m: Mode) => (m === "AC" ? "AC Cab" : "Non-AC Cab");
+const label = (m: Mode) =>
+  ({ AC: "AC Cab", NON_AC: "Non-AC Cab", AUTO: "Auto", BIKE: "Bike" })[m];
 const time = (n: number | null) =>
   n
     ? new Date(n).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) + " IST"
@@ -93,7 +94,7 @@ function Breakdown({ q, m }: { q: Quote; m: Mode }) {
 function receipt(r: Ride) {
   return [
     "Trip " + r.id,
-    "Pickup code " + r.otp,
+    r.otp ? "Verified ride code " + r.otp : "Awaiting rider verification",
     r.driver?.name,
     r.driver?.vehicle,
     time(r.start),
@@ -110,6 +111,13 @@ export default function Cab({
   page?: string;
   id?: string;
 }) {
+  const [user, setUser] = useState<User | null>(null),
+    [payments, setPayments] = useState<string | null>(null),
+    [payment, setPayment] = useState("cash"),
+    [position, setPosition] = useState<Point>(),
+    [locError, setLocError] = useState(""),
+    [tracking, setTracking] = useState(0);
+  const changed = useRef(false);
   const [city, setCity] = useState<City>("Pune"),
     [a, setA] = useState<Place>(places("Pune")[0]),
     [b, setB] = useState<Place>(places("Pune")[1]),
@@ -137,6 +145,37 @@ export default function Cab({
     print = page === "dispute";
   const active = r && !ended.includes(r.state),
     ttl = q ? Math.max(0, Math.ceil((q.expires - now) / 1000)) : 0;
+  const [nearby, results] = useState<Place[]>([]),
+    [lookup, hint] = useState("");
+  useEffect(() => {
+    results([]);
+    hint("");
+    if (query.trim().length < 3 || !["Pickup", "Destination"].includes(modal))
+      return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      hint("Searching nearby addresses…");
+      try {
+        const res = await fetch(
+          "/api/places?" + new URLSearchParams({ q: query, city }),
+          { signal: controller.signal },
+        );
+        if (!res.ok) throw new Error();
+        const rows = await res.json();
+        if (!controller.signal.aborted) {
+          results(rows);
+          hint(rows.length ? "" : "No more matches. Place a pin on the map.");
+        }
+      } catch {
+        if (!controller.signal.aborted)
+          hint("Street search unavailable. Use a map pin or a listed stop.");
+      }
+    }, 600);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [query, city, modal]);
   const editing = modal === "Pickup" || modal === "Destination";
   const fail = (e: unknown) =>
     error(e instanceof Error ? e.message : "Connection failed");
@@ -161,12 +200,82 @@ export default function Cab({
       api("init")
         .then((v) => {
           setDemo(v.demo);
-          if (v.demo) ready(true);
-          if (page === "rides") api("history").then(list).catch(fail);
+          setUser(v.user);
+          setPayments(v.payments);
+          if (!v.user && !book && (!driver || v.demo)) show("Log in");
+          if (book && !v.user && location.search.includes("signup"))
+            show("Sign up");
+          if (book && !v.user && location.search.includes("login"))
+            show("Log in");
+          if (v.demo && v.user) ready(true);
+          if (page === "rides" && v.user) api("history").then(list).catch(fail);
         })
         .catch(fail);
     return () => clearInterval(timer);
   }, []);
+  function chooseCity(c: City) {
+    changed.current = true;
+    setCity(c);
+    setA(places(c)[0]);
+    setB(places(c)[1]);
+    show("");
+    error("");
+    search("");
+  }
+  function usePickup(p: Point) {
+    const nearest = cityNames.reduce((best, c) =>
+      distance(p, places(c)[0]) < distance(p, places(best)[0]) ? c : best,
+    );
+    if (distance(p, places(nearest)[0]) >= 50000) {
+      setLocError("Outside our service area. Choose a Maharashtra city.");
+      return;
+    }
+    setCity(nearest);
+    setA({ ...p, name: "Current location" });
+    const stops = places(nearest);
+    setB(
+      nearest === city && distance(p, b) > 250
+        ? b
+        : distance(p, stops[1]) > 250
+          ? stops[1]
+          : stops[0],
+    );
+    show("");
+    setLocError("");
+  }
+  useEffect(() => {
+    if (!(book || page === "trip")) return;
+    if (!navigator.geolocation) {
+      setLocError("Location unavailable. Select a pickup.");
+      return;
+    }
+    const watcher = navigator.geolocation.watchPosition(
+      (fix) => {
+        const p = { lat: fix.coords.latitude, lng: fix.coords.longitude };
+        setPosition(p);
+        setLocError("");
+        if (book && !changed.current) {
+          changed.current = true;
+          usePickup(p);
+        }
+      },
+      () => {
+        setPosition(undefined);
+        setLocError("Allow location access or select a pickup.");
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 },
+    );
+    return () => navigator.geolocation.clearWatch(watcher);
+  }, [tracking]);
+  function locate() {
+    if (position && book) {
+      changed.current = true;
+      usePickup(position);
+    } else {
+      changed.current = false;
+      setTracking((n) => n + 1);
+    }
+  }
   useEffect(() => {
     if (!book || demo === undefined) return;
     let stale = false;
@@ -185,9 +294,9 @@ export default function Cab({
     return () => {
       stale = true;
     };
-  }, [demo, a, b, refresh]);
+  }, [demo, a, b, refresh, user]);
   useEffect(() => {
-    if (!id) return;
+    if (!id || (!contact && !user)) return;
     const stream = new EventSource(
       "/api?" + (contact ? "token=" : "id=") + encodeURIComponent(id),
     );
@@ -202,20 +311,21 @@ export default function Cab({
       }
       ride(v);
       if (ended.includes(v.state)) stream.close();
-      if (!contact && !print) {
-        try {
-          if (!ended.includes(v.state))
-            localStorage.setItem("receipt", receipt(v));
-          else if (localStorage.getItem("receipt")?.startsWith("Trip " + v.id))
-            localStorage.removeItem("receipt");
-        } catch {
-          error("Offline receipt storage unavailable");
-        }
-      }
     };
     stream.onerror = () => setOffline(true);
     return () => stream.close();
-  }, [id]);
+  }, [id, user]);
+  // Rider actions can finish before the next SSE snapshot.
+  useEffect(() => {
+    if (!r || page !== "trip") return;
+    try {
+      if (!ended.includes(r.state)) localStorage.setItem("receipt", receipt(r));
+      else if (localStorage.getItem("receipt")?.startsWith("Trip " + r.id))
+        localStorage.removeItem("receipt");
+    } catch {
+      error("Offline receipt storage unavailable");
+    }
+  }, [r, page]);
   const current = useRef(r);
   current.current = r;
   useEffect(() => {
@@ -263,6 +373,7 @@ export default function Cab({
     });
   }
   function pick(p: Place) {
+    changed.current = true;
     (modal === "Pickup" ? setA : setB)(p);
     show("");
     search("");
@@ -309,24 +420,29 @@ export default function Cab({
             </nav>
             <div className="right">
               {book && (
-                <label className="city">
-                  <MapPin size={18} />
-                  {city}
+                <button
+                  className="city"
+                  aria-label="Choose city"
+                  onClick={() => show("Choose city")}
+                >
+                  <MapPin size={17} />
+                  <span>{city}</span>
                   <ChevronDown size={15} />
-                  <select
-                    aria-label="City"
-                    value={city}
-                    onChange={(e) => {
-                      const c = e.target.value as City;
-                      setCity(c);
-                      setA(places(c)[0]);
-                      setB(places(c)[1]);
-                    }}
-                  >
-                    <option>Pune</option>
-                    <option>Mumbai</option>
-                  </select>
-                </label>
+                </button>
+              )}
+              {user ? (
+                <button
+                  className="initial"
+                  aria-label="Account"
+                  onClick={() => show("Menu")}
+                >
+                  {user.name.charAt(0).toUpperCase()}
+                </button>
+              ) : (
+                <div className="authlinks">
+                  <button onClick={() => show("Log in")}>Log in</button>
+                  <button onClick={() => show("Sign up")}>Sign up</button>
+                </div>
               )}
               <button
                 className="avatar"
@@ -343,6 +459,9 @@ export default function Cab({
         {!print && (
           <Street
             a={pickup}
+            person={position}
+            locate={book ? locate : undefined}
+            vehicle={r?.mode || m}
             b={drop}
             driver={r?.driver}
             points={r?.points}
@@ -363,13 +482,19 @@ export default function Cab({
           {book && (
             <>
               <h1>
-                Book a ride<span>.</span>
+                Where to<span>?</span>
               </h1>
+              <button className="locationLine" onClick={locate}>
+                <LocateFixed size={15} />
+                {locError ||
+                  (position ? "Use my GPS location" : "Use current location")}
+              </button>
               <div className="fields">
                 {[a, b].map((v, i) => (
                   <button
                     key={i}
                     onClick={() => {
+                      changed.current = true;
                       search("");
                       show(i ? "Destination" : "Pickup");
                     }}
@@ -385,6 +510,7 @@ export default function Cab({
                   className="swap"
                   aria-label="Swap locations"
                   onClick={() => {
+                    changed.current = true;
                     setA(b);
                     setB(a);
                   }}
@@ -393,28 +519,60 @@ export default function Cab({
                 </button>
               </div>
               <div className="sub">
-                <h2>Choose your ride</h2>
+                <h2>Choose a ride</h2>
                 {q && routeInfo(q)}
               </div>
-              {(["AC", "NON_AC"] as Mode[]).map((type, i) => (
+              <div className="fleet">
+                {modes.map((type, i) => (
+                  <button
+                    key={type}
+                    aria-pressed={type === m}
+                    className={"choice " + (type === m ? "chosen" : "")}
+                    onClick={() => mode(type)}
+                  >
+                    <img
+                      src={
+                        i < 2 ? "/cab.svg" : "/" + type.toLowerCase() + ".svg"
+                      }
+                      alt=""
+                      className={i === 1 ? "silver" : ""}
+                    />
+                    <div>
+                      <strong>{label(type)}</strong>
+                      <small>
+                        {
+                          [
+                            "AC · 4 seats",
+                            "Fan · 4 seats",
+                            "3 seats",
+                            "1 seat",
+                          ][i]
+                        }
+                      </small>
+                    </div>
+                    <b>{q ? money(q[type].total) : "…"}</b>
+                    <em />
+                  </button>
+                ))}
+              </div>
+              <div className="paytabs">
                 <button
-                  key={type}
-                  aria-pressed={type === m}
-                  className={"choice " + (type === m ? "chosen" : "")}
-                  onClick={() => mode(type)}
+                  aria-pressed={payment === "cash"}
+                  onClick={() => setPayment("cash")}
                 >
-                  <img src="/cab.svg" alt="" className={i ? "silver" : ""} />
-                  <div>
-                    <strong>{label(type)}</strong>
-                    <small>
-                      {i ? <Wind size={15} /> : <Snowflake size={15} />}
-                      {i ? "Natural air" : "Air conditioned"}
-                    </small>
-                  </div>
-                  <b>{q ? money(q[type].total) : "…"}</b>
-                  <em />
+                  Cash
                 </button>
-              ))}
+                <button
+                  aria-pressed={payment === "razorpay"}
+                  onClick={() =>
+                    payments
+                      ? setPayment("razorpay")
+                      : error("Razorpay keys are not configured.")
+                  }
+                >
+                  UPI / Card {payments === "test" ? "· Test" : ""}
+                </button>
+              </div>
               <div className="fare">
                 <span>
                   <LockKeyhole size={15} />
@@ -438,12 +596,21 @@ export default function Cab({
                   disabled={busy}
                   onClick={() =>
                     run(async () => {
-                      const data = await api("book", { id: q.id, mode: m });
+                      if (!user) {
+                        show("Log in");
+                        return;
+                      }
+                      const data = await api("book", {
+                        id: q.id,
+                        mode: m,
+                        payment,
+                      });
                       location.assign("/trip/" + data.id);
                     })
                   }
                 >
-                  Book {label(m)} · {money(q[m].total)} <ArrowRight />
+                  {user ? "Book " + label(m) : "Log in to book"} ·{" "}
+                  {money(q[m].total)} <ArrowRight />
                 </button>
               ) : (
                 <button className="primary" onClick={() => reload(refresh + 1)}>
@@ -459,7 +626,7 @@ export default function Cab({
           {page === "rides" && (
             <>
               <h1>My rides</h1>
-              {!history.length && <p>No rides on this browser yet.</p>}
+              {!history.length && <p>No rides on this account yet.</p>}
               {history.map((v) => (
                 <a className="item" href={"/trip/" + v.id} key={v.id}>
                   {v.destination} · {titles[v.state]}
@@ -525,7 +692,17 @@ export default function Cab({
               {details && routeInfo(details)}
               {r.driver && (
                 <div className="person">
-                  <img src="/cab.svg" width="82" alt="" />
+                  <img
+                    src={
+                      r.mode === "AUTO"
+                        ? "/auto.svg"
+                        : r.mode === "BIKE"
+                          ? "/bike.svg"
+                          : "/cab.svg"
+                    }
+                    width="82"
+                    alt=""
+                  />
                   <div>
                     <strong>
                       {r.driver.name} · {r.driver.vehicle}
@@ -575,19 +752,11 @@ export default function Cab({
                   )}
                   {r.state === "ARRIVED" && (
                     <>
-                      <input
-                        placeholder="Rider OTP"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={code}
-                        onChange={(e) => otp(e.target.value)}
-                      />
-                      <button
-                        className="primary"
-                        onClick={() => action("verify", { otp: code })}
-                      >
-                        Verify & start ride
-                      </button>
+                      <div className="check">
+                        <small>Show the rider this code</small>
+                        <b className="otp">{r.otp}</b>
+                        <p>Waiting for the rider to start the trip.</p>
+                      </div>
                     </>
                   )}
                   {r.state === "IN_TRIP" && (
@@ -612,11 +781,48 @@ export default function Cab({
               )}
               {page === "trip" && (
                 <>
-                  {active && r.state !== "IN_TRIP" && (
-                    <div className="sub">
-                      <h2>Pickup OTP</h2>
-                      <b className="otp">{r.otp}</b>
-                    </div>
+                  {r.state === "ARRIVED" && (
+                    <form
+                      className="check"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        action("verify", { otp: code });
+                      }}
+                    >
+                      <h2>Enter ride code</h2>
+                      <p>
+                        Check the number plate, then ask your driver for the
+                        four-digit code. Only start once you are seated.
+                      </p>
+                      <input
+                        aria-label="Ride code"
+                        placeholder="Ride code"
+                        className="otp"
+                        pattern="[0-9]{4}"
+                        required
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={code}
+                        onChange={(e) => otp(e.target.value.replace(/\D/g, ""))}
+                      />
+                      <button className="primary" disabled={code.length !== 4}>
+                        Start ride <ArrowRight />
+                      </button>
+                    </form>
+                  )}
+                  {!active && (
+                    <Checkout
+                      r={r}
+                      api={api}
+                      test={payments === "test"}
+                      refresh={async () => ride(await api("read", { id }))}
+                    />
+                  )}
+                  {active && (
+                    <p className="paymentNote">
+                      {r.payment === "cash" ? "Cash" : "Razorpay · UPI / Card"}{" "}
+                      · Pay after the ride
+                    </p>
                   )}
                   {r.state === "IN_TRIP" &&
                     r.ac === null &&
@@ -745,7 +951,11 @@ export default function Cab({
                     {label(r.mode)} ·{" "}
                     {r.state.startsWith("CANCELLED")
                       ? "Quoted fare"
-                      : "Cash fare"}
+                      : r.payment === "razorpay"
+                        ? r.paid
+                          ? "Paid via Razorpay"
+                          : "Online fare"
+                        : "Cash fare"}
                   </h2>
                   <Breakdown q={details} m={r.mode} />
                 </>
@@ -785,18 +995,46 @@ export default function Cab({
             </>
           )}
           {modal && (
-            <aside>
+            <aside key={modal}>
+              <div className="modalError">{err}</div>
               <div className="sub">
                 <h2>{modal}</h2>
                 <button aria-label="Close" onClick={() => show("")}>
                   <X />
                 </button>
               </div>
+              {modal === "Choose city" && (
+                <CityPicker city={city} choose={chooseCity} />
+              )}
+              {["Log in", "Sign up"].includes(modal) && (
+                <Account
+                  key={modal}
+                  signup={modal === "Sign up"}
+                  change={() => {
+                    error("");
+                    show(modal === "Sign up" ? "Log in" : "Sign up");
+                  }}
+                  submit={(data) =>
+                    run(async () => {
+                      const v = await api(
+                        modal === "Sign up" ? "signup" : "login",
+                        data,
+                      );
+                      setUser(v);
+                      show("");
+                      quote(undefined);
+                      if (!book) location.reload();
+                      else window.history.replaceState(null, "", "/");
+                    })
+                  }
+                />
+              )}
               {editing && (
                 <>
                   <input
                     autoFocus
-                    placeholder={"Search " + city + " stops"}
+                    placeholder={"Search " + city + " addresses"}
+                    maxLength={90}
                     value={query}
                     onChange={(e) => search(e.target.value)}
                   />
@@ -804,13 +1042,29 @@ export default function Cab({
                     className="item"
                     onClick={() =>
                       run(async () =>
-                        pick({ ...(await gps()), name: "Current location" }),
+                        modal === "Pickup"
+                          ? usePickup(await gps())
+                          : pick({
+                              ...(await gps()),
+                              name: "Current location",
+                            }),
                       )
                     }
                   >
                     <LocateFixed size={18} />
                     Use current location
                   </button>
+                  {nearby.map((p) => (
+                    <button
+                      key={p.name}
+                      className="item"
+                      onClick={() => pick(p)}
+                    >
+                      <MapPin size={17} />
+                      {p.name}
+                    </button>
+                  ))}
+                  {lookup && <small>{lookup}</small>}
                   {places(city)
                     .filter((p) =>
                       p.name.toLowerCase().includes(query.toLowerCase()),
@@ -826,20 +1080,51 @@ export default function Cab({
                       </button>
                     ))}
                   <p>
-                    Tap the map to place a pin when live streets are available.
+                    Tap the street map to place a pin. Address search by Photon
+                    and OpenStreetMap.
                   </p>
                 </>
               )}
               {modal === "Menu" && (
                 <>
                   <div className="menu">
+                    {user ? (
+                      <>
+                        <h2>{user.name}</h2>
+                        <p>{user.email}</p>
+                        <button
+                          className="item"
+                          onClick={() =>
+                            run(async () => {
+                              await api("logout");
+                              localStorage.removeItem("receipt");
+                              location.replace("/");
+                            })
+                          }
+                        >
+                          Log out
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button className="item" onClick={() => show("Log in")}>
+                          Log in
+                        </button>
+                        <button
+                          className="item"
+                          onClick={() => show("Sign up")}
+                        >
+                          Sign up
+                        </button>
+                      </>
+                    )}
                     {ridesLink}
                     {driverLink}
                     <a href="/">Book a ride</a>
                   </div>
                   <p>
                     {demo ? "Local demo · Test drivers only" : "Live dispatch"}{" "}
-                    · Cash payments
+                    · {payments ? "Cash and Razorpay" : "Cash payments"}
                   </p>
                 </>
               )}
@@ -905,7 +1190,6 @@ export default function Cab({
                   See the printable dispute summary.
                 </p>
               )}
-              {err && <p role="alert">{err}</p>}
             </aside>
           )}
         </article>
