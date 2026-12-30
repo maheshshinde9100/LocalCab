@@ -2,6 +2,8 @@ import { randomBytes, randomInt, randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { transaction, demo, type Query } from "./db";
 import {
+  cityNames,
+  modes,
   distance,
   ended,
   fare,
@@ -19,9 +21,9 @@ const point = z.object({
   lng: z.number().min(-180).max(180),
 });
 const place = point.extend({ name: z.string().trim().min(1).max(120) });
-const mode = z.enum(["AC", "NON_AC"]);
+const mode = z.enum(modes);
 const quoteInput = z.object({
-  city: z.enum(["Pune", "Mumbai"]),
+  city: z.enum(cityNames),
   pickup: place,
   dropoff: place,
 });
@@ -78,6 +80,8 @@ async function quote(rider: string, input: unknown) {
     estimated,
     expires: Date.now() + 300000,
     AC: fare(meters, "AC"),
+    AUTO: fare(meters, "AUTO"),
+    BIKE: fare(meters, "BIKE"),
     NON_AC: fare(meters, "NON_AC"),
   };
   await transaction(async (q) => {
@@ -148,14 +152,17 @@ async function snapshot(q: Query, t: any, role: string, now: number) {
   };
   if (role === "contact") return shared;
   const ride = { ...shared, quote: t.data, mode: t.mode, start: t.start };
-  if (role === "driver") return ride;
+  if (role === "driver")
+    return { ...ride, otp: t.state === "ARRIVED" ? t.otp : undefined };
   const incidents = await q(
     "SELECT driver,vehicle,mode,point,extract(epoch from at)::float8*1000 as at FROM incidents WHERE trip=$1 ORDER BY id",
     [t.id],
   );
   return {
     ...ride,
-    otp: t.otp,
+    otp: t.start ? t.otp : undefined,
+    payment: t.payment,
+    paid: t.paid,
     remaining: Math.max(0, 151 - Math.floor((now - t.progress) / 1000)),
     free: hasStalled(t, now),
     tip: t.tip,
@@ -198,12 +205,19 @@ export async function service(
         [id, rider],
       );
       requireThat(
-        row && row.data.expires > Date.now(),
+        row && row.data[m] && row.data.expires > Date.now(),
         "Quote expired. Refresh the fare.",
       );
       const [t] = await q(
-        "INSERT INTO trips(id,rider,quote,mode,state,otp) VALUES($1,$2,$3,$4,'SEARCHING',$5) ON CONFLICT DO NOTHING RETURNING *",
-        [randomUUID(), rider, id, m, otp()],
+        "INSERT INTO trips(id,rider,quote,mode,state,otp,payment) VALUES($1,$2,$3,$4,'SEARCHING',$5,$6) ON CONFLICT DO NOTHING RETURNING *",
+        [
+          randomUUID(),
+          rider,
+          id,
+          m,
+          otp(),
+          z.enum(["cash", "razorpay"]).default("cash").parse(body.payment),
+        ],
       );
       requireThat(t, "Check My rides for your existing booking.");
       t.data = row.data;
@@ -216,7 +230,7 @@ export async function service(
       "ping",
       "accept",
       "arrive",
-      "verify",
+
       "finish",
       "decline",
     ].includes(op);
@@ -264,6 +278,26 @@ export async function service(
     if (op === "read") {
       await dispatch(q, t, now);
       return snapshot(q, t, "rider", now);
+    }
+    if (op === "verify") {
+      inState("ARRIVED");
+      requireThat(t.blocked <= now, "Too many attempts. Wait one minute.");
+      if (
+        t.otp !==
+        z
+          .string()
+          .regex(/^\d{4}$/)
+          .parse(body.otp)
+      ) {
+        await q(
+          "UPDATE trips SET attempts=(attempts+1)%5,blocked=$1 WHERE id=$2",
+          [t.attempts === 4 ? now + 60000 : 0, t.id],
+        );
+        return { error: "Incorrect pickup code" };
+      }
+      await q("UPDATE trips SET start=$1 WHERE id=$2", [now, t.id]);
+      await event(q, t, "IN_TRIP");
+      return {};
     }
     if (op === "tip") {
       inState("COMPLETED");
@@ -343,24 +377,6 @@ export async function service(
           "Move within 100 m of pickup",
         );
         await event(q, t, "ARRIVED");
-      } else if (op === "verify") {
-        inState("ARRIVED");
-        requireThat(t.blocked <= now, "Too many attempts. Wait one minute.");
-        if (
-          t.otp !==
-          z
-            .string()
-            .regex(/^\d{4}$/)
-            .parse(body.otp)
-        ) {
-          await q(
-            "UPDATE trips SET attempts=(attempts+1)%5,blocked=$1 WHERE id=$2",
-            [t.attempts === 4 ? now + 60000 : 0, t.id],
-          );
-          return { error: "Incorrect pickup code" };
-        }
-        await q("UPDATE trips SET start=$1 WHERE id=$2", [now, t.id]);
-        await event(q, t, "IN_TRIP");
       } else {
         inState("IN_TRIP");
         await event(q, t, "COMPLETED");
