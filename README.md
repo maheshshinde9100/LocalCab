@@ -1,419 +1,220 @@
+<div align="center">
+
 # LocalCab
 
-A rural-first cab booking platform connecting local drivers with customers across villages and small towns in India. LocalCab supports three roles - **Customer (Rider)**, **Driver**, and **Admin** - with JWT authentication, Razorpay payments, live booking tracking, and admin driver verification.
+**A rider-first cab booking application for Pune and Mumbai**
 
----
+Next.js App Router · TypeScript · PostgreSQL · MapLibre · Three.js
 
-## Table of Contents
+[Product tour](#product-tour) · [Architecture](#architecture) · [Trip lifecycle](#trip-lifecycle) · [Local setup](#local-setup) · [Deployment](#deployment)
 
-1. [Architecture Overview](#architecture-overview)
-2. [Booking & Payment Flow](#booking--payment-flow)
-3. [System Components](#system-components)
-4. [Database Design](#database-design)
-5. [Security Model](#security-model)
-6. [Maps & Geocoding](#maps--geocoding)
-7. [Caching Strategy](#caching-strategy)
-8. [Project Structure](#project-structure)
-9. [Getting Started](#getting-started)
+</div>
 
----
+![Desktop booking screen showing the Pune Railway Station to Koregaon Park route, two cabin prices and the five-minute fare lock](docs/screenshots/desktop.png)
 
-## Architecture Overview
+## Why I built LocalCab
+
+I wanted to solve a problem I noticed in everyday ride booking. Once a driver accepts a request, the rider has very little control over what happens next. If the cab stops moving, the rider has to decide whether to wait or risk a cancellation charge. If the price changes at pickup, the rider may have to argue about what the app originally showed.
+
+LocalCab keeps the original quote, the driver's progress and the decisions made during the trip together. That gives riders a way to act while the problem is happening and a record they can use afterward.
+
+| Problem I found | What LocalCab does |
+| --- | --- |
+| The driver accepts but makes no progress toward pickup. | After more than 150 seconds without a meaningful distance drop, the rider can cancel the assignment for free and immediately request another driver. |
+| The final price is difficult to check against the booking screen. | The server stores both itemized cabin prices for five minutes. Booking uses the stored quote. Optional tipping appears only after completion. |
+| The driver asks for extra cash or switches to a meter after OTP verification. | The active receipt stays readable offline. A one-tap report records the quote, driver, vehicle, server time and available GPS location for a printable dispute summary. |
+| The rider pays for AC but the vehicle has no working AC. | The rider can report it within three minutes of starting the ride. The server applies the original Non-AC price and flags the vehicle for review. |
+| A trusted contact or support agent needs the trip details quickly. | A read-only tracking link expires after two hours or when the trip ends. Escalation creates a high-priority ticket with up to 20 recent GPS points. |
+
+## Product tour
+
+The screens below follow a demo ride from **Pune Railway Station to Koregaon Park**. Open any screenshot to inspect the full-size image.
+
+<table>
+  <thead>
+    <tr><th width="33%">Choose a cabin</th><th width="34%">Check AC at pickup</th><th width="33%">Share or escalate</th></tr>
+  </thead>
+  <tbody>
+    <tr valign="top">
+      <td><a href="docs/screenshots/mobile.png"><img src="docs/screenshots/mobile.png" alt="Mobile booking with AC and Non-AC prices" width="100%"></a></td>
+      <td><a href="docs/screenshots/ac-check.png"><img src="docs/screenshots/ac-check.png" alt="AC confirmation and the option to reduce the fare to 99 rupees" width="100%"></a></td>
+      <td><a href="docs/screenshots/safety.png"><img src="docs/screenshots/safety.png" alt="Safety drawer with a tracking link and support escalation" width="100%"></a></td>
+    </tr>
+  </tbody>
+</table>
+
+### How the fare changes
+
+For the 3.7 km example above, the rider books AC for ₹124. If the AC is off and the rider reports it during the pickup check, the fare drops to ₹99. Both prices came from the same quote, so the app can apply the ₹25 reduction without requesting a new route.
+
+| Fare component | AC | Non-AC |
+| :--- | ---: | ---: |
+| Base | ₹55 | ₹42 |
+| Distance | ₹63 at ₹17/km | ₹52 at ₹14/km |
+| Estimated waiting | ₹0 | ₹0 |
+| Tax at 5% | ₹6 | ₹5 |
+| **Total** | **₹124** | **₹99** |
+
+These are sample rates from [the fare model](lib/model.ts). The app rounds distance charges and tax to whole rupees. Payments and post-trip tips are recorded as cash. LocalCab does not transfer funds.
+
+## Architecture
+
+One Next.js application serves the rider, driver and trusted contact. The server owns fares, trip transitions, access checks and dispatch decisions. PostgreSQL transactions keep changes to the trip and its related records together.
 
 ```mermaid
 flowchart TB
-    subgraph Client["React Frontend (Vite + Tailwind)"]
-        UI[Pages & Components]
-        API_CLIENT[Axios API Layer]
-        AUTH_LS[localStorage Sessions]
-        MAP[Leaflet + OSRM Maps]
+    subgraph Clients["Browser clients"]
+        R["Rider"]
+        D["Driver"]
+        C["Trusted contact"]
     end
-
-    subgraph Server["Spring Boot Backend"]
-        CTRL[REST Controllers]
-        SVC[Services]
-        SEC[Spring Security + JWT Filter]
-        CACHE[Spring Cache]
-        GEO[Geocoding Service]
-        SSE[Booking SSE Stream]
+    subgraph App["Next.js App Router"]
+        API["Route handler · /api"]
+        S["Ride service"]
+        W["Alert delivery worker"]
     end
-
-    subgraph External["External Services"]
-        MONGO[(MongoDB Atlas)]
-        RAZORPAY[Razorpay API]
-        NOMINATIM[OpenStreetMap Nominatim]
-        OSRM[OSRM Routing]
-        GROQ[Groq AI - Fare Suggestions]
-    end
-
-    UI --> API_CLIENT --> SEC --> CTRL --> SVC
-    SVC --> MONGO
-    SVC --> RAZORPAY
-    SVC --> GEO --> NOMINATIM
-    MAP --> NOMINATIM
-    MAP --> OSRM
-    SSE --> UI
-    SVC --> CACHE
+    R -->|"Bookings and reports"| API
+    D -->|"Offers, GPS and OTP"| API
+    C -->|"Read-only token"| API
+    API -->|"Server-sent events"| R
+    API -->|"Public trip updates"| C
+    API --> S
+    S -->|"Driving route"| OSRM["OSRM"]
+    S <-->|"Transactions"| DB[("PostgreSQL")]
+    DB -->|"Pending tickets"| W
+    W -->|"JSON webhook"| Ops["Operations"]
+    R -->|"Local receipt"| Cache["Browser storage and service worker"]
 ```
 
----
+| Layer | Responsibility | Implementation |
+| --- | --- | --- |
+| Rider and driver interface | Booking, active ride, history, driver controls and printable evidence | [app/cab.tsx](app/cab.tsx) |
+| Map | Street tiles, route line, GPS trail, animated vehicle and fallback diagram | [app/map.tsx](app/map.tsx), [app/car.ts](app/car.ts) |
+| HTTP and live updates | Same-origin actions, session cookies and scoped event streams | [app/api/route.ts](app/api/route.ts) |
+| Ride service | Quote validation, dispatch, OTP checks, incidents, sharing and tickets | [lib/service.ts](lib/service.ts) |
+| Persistence | PostgreSQL pool or embedded PGlite, constraints and transactions | [lib/db.ts](lib/db.ts), [lib/schema.ts](lib/schema.ts) |
+| Offline access | Cached fallback page and last active receipt | [public/sw.js](public/sw.js), [public/offline.html](public/offline.html) |
+| Alert delivery | Initial delivery after the response and retries for pending tickets | [instrumentation.ts](instrumentation.ts) |
 
-## Booking & Payment Flow
-
-The ride lifecycle enforces payment **after driver acceptance** and **before the trip starts**.
-
-```mermaid
-stateDiagram-v2
-    [*] --> REQUESTED: Customer creates booking
-    REQUESTED --> CONFIRMED: Driver accepts
-    REQUESTED --> CANCELLED: Driver/Rider cancels
-    CONFIRMED --> BOOKED: Customer pays via Razorpay
-    CONFIRMED --> CANCELLED: Cancelled before payment
-    BOOKED --> ONGOING: Driver starts trip
-    ONGOING --> COMPLETED: Driver completes trip
-    COMPLETED --> [*]
-    CANCELLED --> [*]
-
-    note right of REQUESTED
-        Driver notified via dashboard + SSE
-    end note
-    note right of CONFIRMED
-        Customer sees "Pay via Razorpay"
-        Driver sees "Awaiting payment"
-    end note
-    note right of BOOKED
-        Payment info sent to driver via SSE
-        Ride is fully booked
-    end note
-```
-
-### Sequence: End-to-End Ride
-
-```mermaid
-sequenceDiagram
-    participant C as Customer
-    participant FE as React App
-    participant BE as Spring Boot
-    participant D as Driver
-    participant RZ as Razorpay
-
-    C->>FE: Book ride (pickup, drop, fare)
-    FE->>BE: POST /api/bookings
-    BE->>BE: Geocode pickup & drop (Nominatim)
-    BE-->>FE: status=REQUESTED
-    BE-->>D: SSE booking-update
-
-    D->>BE: PATCH status=CONFIRMED
-    BE-->>FE: status=CONFIRMED
-    BE-->>C: SSE — "Pay Now"
-
-    C->>BE: POST /razorpay-order
-    BE->>RZ: Create order
-    RZ-->>C: Checkout modal
-    C->>BE: POST /razorpay-verify
-    BE-->>FE: status=BOOKED, payment=COMPLETED
-    BE-->>D: SSE — payment received
-
-    D->>BE: PATCH status=ONGOING
-    D->>BE: PATCH status=COMPLETED
-```
-
----
-
-## System Components
-
-### Role Architecture
-
-```mermaid
-graph LR
-    subgraph Roles
-        R[Rider / Customer]
-        DR[Driver]
-        AD[Admin]
-    end
-
-    subgraph RiderFeatures
-        R1[Register / Login]
-        R2[Find Verified Drivers]
-        R3[Create Booking]
-        R4[Pay via Razorpay]
-        R5[Track Ride + Map]
-        R6[Rate Driver]
-    end
-
-    subgraph DriverFeatures
-        D1[Register - pending verification]
-        D2[Accept / Decline Rides]
-        D3[View Payment Status]
-        D4[Start / Complete Trip]
-        D5[Profile CRUD]
-        D6[Earnings Analytics]
-    end
-
-    subgraph AdminFeatures
-        A1[Admin Login - DB backed]
-        A2[Pending Driver Verifications]
-        A3[Verify / Block Drivers]
-        A4[View All Bookings & Riders]
-        A5[Platform Stats]
-    end
-
-    R --> RiderFeatures
-    DR --> DriverFeatures
-    AD --> AdminFeatures
-```
-
-### Backend Modules
-
-```mermaid
-graph TD
-    APP[LocalCabApplication]
-
-    APP --> AUTH[auth/ - JWT, Admin, Driver login]
-    APP --> RIDER[rider/ - Customer accounts]
-    APP --> DRIVER[driver/ - Driver accounts & availability]
-    APP --> BOOKING[booking/ - Rides, Razorpay, SSE]
-    APP --> ADMIN[admin/ - Platform management]
-    APP --> RATING[rating/ - Driver reviews]
-    APP --> AI[ai/ - Groq fare suggestions]
-    APP --> CONFIG[config/ - Security, Cache, Geocoding, Exceptions]
-```
-
----
-
-## Database Design
-
-MongoDB collections (document store):
+### Data relationships
 
 ```mermaid
 erDiagram
-    RIDERS {
-        string id PK
-        string fullName
-        string phoneNumber UK
-        string passwordHash
-        string village
-        string pincode
-    }
-
-    DRIVERS {
-        string id PK
-        string fullName
-        string phoneNumber UK
-        string passwordHash
-        string village
-        string pincode
-        string vehicleType
-        string vehicleNumber
-        boolean available
-        boolean verified
-    }
-
-    BOOKINGS {
-        string id PK
-        string driverId FK
-        string riderId FK
-        string pickupVillage
-        string dropLocation
-        double pickupLatitude
-        double pickupLongitude
-        double dropLatitude
-        double dropLongitude
-        double agreedFare
-        enum status
-        string paymentStatus
-        string razorpayOrderId
-        string razorpayPaymentId
-    }
-
-    ADMINS {
-        string id PK
-        string username UK
-        string passwordHash
-    }
-
-    RATINGS {
-        string id PK
-        string bookingId FK
-        string driverId FK
-        int rating
-        string comment
-    }
-
-    DRIVERS ||--o{ BOOKINGS : accepts
-    RIDERS ||--o{ BOOKINGS : creates
-    DRIVERS ||--o{ RATINGS : receives
+    RIDERS ||--o{ QUOTES : requests
+    RIDERS ||--o{ TRIPS : books
+    QUOTES ||--o| TRIPS : prices
+    DRIVERS o|--o{ TRIPS : serves
+    TRIPS ||--o{ OFFERS : generates
+    DRIVERS ||--o{ OFFERS : receives
+    TRIPS ||--o{ EVENTS : records
+    TRIPS ||--o{ GPS : collects
+    TRIPS ||--o{ INCIDENTS : documents
+    QUOTES ||--o{ INCIDENTS : substantiates
+    TRIPS ||--o{ SHARES : authorizes
+    TRIPS ||--o| TICKETS : escalates
 ```
 
-### Booking Status Enum
+A unique quote reference prevents reuse. Partial unique indexes prevent a rider or driver from having two active trips. Offers retain previous matches so dispatch can skip drivers already tried. A database trigger rejects updates, deletions and truncation of incident records. Database administrators retain control over the schema.
 
-| Status | Meaning |
-|--------|---------|
-| `REQUESTED` | Customer submitted; awaiting driver |
-| `CONFIRMED` | Driver accepted; awaiting Razorpay payment |
-| `BOOKED` | Payment received; ride fully booked |
-| `ONGOING` | Driver started the trip |
-| `COMPLETED` | Trip finished |
-| `CANCELLED` | Cancelled by rider or driver |
-
----
-
-## Security Model
+## Trip lifecycle
 
 ```mermaid
-flowchart LR
-    REQ[HTTP Request] --> RL[Rate Limit Filter - disabled in dev]
-    RL --> JWT[JWT Authentication Filter]
-    JWT --> CTX{Role from JWT claim}
-    CTX -->|RIDER| RR[ROLE_RIDER]
-    CTX -->|DRIVER| DR[ROLE_DRIVER]
-    CTX -->|ADMIN| AR[ROLE_ADMIN]
-    RR --> AUTHZ[Spring Security Authorization]
-    DR --> AUTHZ
-    AR --> AUTHZ
-    AUTHZ --> API[Protected Endpoints]
+stateDiagram-v2
+    [*] --> SEARCHING
+    SEARCHING --> ACCEPTED : Driver accepts
+    SEARCHING --> CANCELLED_FREE : Rider cancels
+    ACCEPTED --> MOVING_TO_PICKUP : At least 100 m closer
+    ACCEPTED --> ARRIVED : Already within 100 m
+    MOVING_TO_PICKUP --> ARRIVED : Within 100 m
+    ACCEPTED --> CANCELLED_FREE : Stalled
+    MOVING_TO_PICKUP --> CANCELLED_FREE : Stalled
+    CANCELLED_FREE --> SEARCHING : Rider chooses rematch
+    CANCELLED_FREE --> [*] : Rider ends booking
+    ACCEPTED --> CANCELLED_PAID : Cancel before stall
+    MOVING_TO_PICKUP --> CANCELLED_PAID : Cancel before stall
+    ARRIVED --> CANCELLED_PAID : Cancel after arrival
+    CANCELLED_PAID --> [*]
+    ARRIVED --> IN_TRIP : Correct pickup OTP
+    IN_TRIP --> COMPLETED : Driver finishes
+    COMPLETED --> [*]
 ```
 
-- **JWT** stateless sessions with role claim (`RIDER`, `DRIVER`, `ADMIN`)
-- **BCrypt** password hashing for riders, drivers, and admins
-- **Admin** seeded in MongoDB from `application.properties` on startup
-- **CORS** restricted to localhost dev origins
-- **Ownership checks** on profile updates and payments
-- **Rate limiting** (10 req/min) available but commented out for development
+**Progress and rematching.** Acceptance starts the clock. The server compares each GPS ping with the last qualifying distance to the pickup. A cumulative improvement of at least 100 metres resets the clock. After more than 150 seconds without that improvement, the rider can choose a free rematch. The server records the cancelled assignment, rotates the OTP and searches for another eligible driver under the same trip and quote. The sample cancellation fee is ₹25 after acceptance when free cancellation is unavailable.
 
----
+**Live tracking.** The driver screen publishes GPS while open. Rider and contact screens receive snapshots approximately every 1.8 seconds. The contact view omits the pickup OTP, prices and private incident details. Anyone with the link can follow the active ride until the link expires.
 
-## Maps & Geocoding
+**Offline evidence.** The service worker caches a receipt page. The browser stores the latest active trip ID, OTP, driver, vehicle, route endpoints, fare and start time locally. The app removes that receipt when it observes trip closure. Use a private device. Reporting and escalation require connectivity.
 
-```mermaid
-flowchart TD
-    A[Customer enters pickup & drop villages] --> B[Backend GeocodingService]
-    B --> C[Nominatim API]
-    C --> D[Store lat/lng on Booking]
-    D --> E[LeafletMap Component]
-    E --> F{Coords missing?}
-    F -->|Yes| G[Frontend geocode fallback]
-    F -->|No| H[Render markers]
-    G --> H
-    H --> I[OSRM fetch route geometry]
-    I --> J[Draw pickup → drop path on map]
-```
+## Routes
 
-- Maps center on the **actual cities/villages** entered by the customer
-- Route line drawn via **OSRM** public routing API (falls back to straight line)
-- Live driver marker shown during `ONGOING` trips
+| Path | Access | Purpose |
+| --- | --- | --- |
+| `/` | Rider | Select Pune or Mumbai, place pins, compare cabins and book |
+| `/rides` | Rider session | Reopen rides from this browser |
+| `/trip/[id]` | Booking owner | Track, rematch, verify AC, share, report and tip |
+| `/driver` | Driver key or local demo | Respond to offers, share GPS, verify OTP and complete rides |
+| `/track/[token]` | Valid link | Follow an active ride without signing in |
+| `/dispute/[id]` | Booking owner | Print the original quote and incident history |
+| `/api` | Scoped by action | Submit JSON actions through POST or receive an event stream through GET |
 
----
+## Local setup
 
-## Caching Strategy
+Use **Node.js 24**, npm and a modern browser. The default demo uses embedded PostgreSQL with seeded drivers. It needs no external database credentials.
 
-| Cache Name | Data | Evicted On |
-|------------|------|------------|
-| `availableDrivers` | Verified online drivers by query | Driver verify/block/profile change |
-| `driverProfile` | Driver by ID | Profile update |
-| `riderProfile` | Rider by ID | — |
-| `adminStats` | Platform statistics | Driver verify/block |
-| `pendingDrivers` | Unverified driver list | Driver verify/block |
-
----
-
-## Project Structure
-
-```
-LocalCab/
-├── client/                    # React + Vite frontend
-│   ├── src/
-│   │   ├── components/        # Navbar, LeafletMap, Footer
-│   │   ├── pages/             # Dashboards, Booking, Auth
-│   │   └── utils/             # api.js, auth.js, geocoding.js, bookingHelpers.js
-│   └── package.json
-├── server/                    # Spring Boot backend
-│   └── src/main/java/com/mahesh/LocalCab/
-│       ├── auth/              # JWT, login controllers
-│       ├── rider/             # Customer module
-│       ├── driver/            # Driver module
-│       ├── booking/           # Bookings, Razorpay, SSE
-│       ├── admin/             # Admin module + AdminUser entity
-│       ├── rating/            # Reviews
-│       ├── ai/                # Fare suggestions
-│       └── config/            # Security, cache, geocoding, exceptions
-└── README.md
-```
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Java 17+
-- Node.js 18+
-- MongoDB Atlas (or local MongoDB)
-- Razorpay test keys
-- Groq API key (optional, for AI fare suggestions)
-
-### Backend
-
-```bash
-cd server
-# Configure src/main/resources/application.properties (see below)
-mvn spring-boot:run
-```
-
-Server runs at `http://localhost:8080`
-
-### Frontend
-
-```bash
-cd client
-npm install
+```sh
+git clone https://github.com/maheshshinde9100/LocalCab.git
+cd LocalCab
+npm ci
 npm run dev
 ```
 
-App runs at `http://localhost:5173`
+When trying the pull request before merge, run `git switch rebuild/next-mobility` after cloning and before installing packages. Open [localhost:3000](http://localhost:3000). Run only one server per embedded database. Local data persists in `.data/`.
 
-### Test Accounts
+### Try a complete ride
 
-| Role | How to access |
-|------|---------------|
-| Customer | Register at `/register` → Login at `/login` |
-| Driver | Register at `/register` (Driver tab) → Admin must verify |
-| Admin | `/admin/login` — credentials from `application.properties` |
+1. Choose a city, pickup and destination. Select **AC Cab** and book while the quote is valid.
+2. Select **Open demo driver** in the same browser. Accept the offer and leave the rider tab open.
+3. Select **Simulate drive to pickup**, mark arrival and enter the OTP from the rider screen.
+4. Return to the rider screen. Report that AC is off to see the lower fare, then open **Safety & sharing**.
+5. Open the tracking link in a private window. Report an extra cash request and inspect the printable summary.
+6. Complete the ride from the driver tab. Check that the link has expired and the rider can now record a cash tip.
 
----
+To test a stall separately, accept an offer and leave the driver stationary for over 150 seconds before arrival. Choose **Cancel free & rematch** on the rider screen.
 
-## Analytics (Dashboards)
+## Verification
 
-### Customer Dashboard
-- Total bookings, active rides, paid rides, total spent
-- Live map with pickup/drop route for active booking
-- Razorpay payment when status = `CONFIRMED`
+| Command | What it checks |
+| --- | --- |
+| `npm test` | Transaction tests using disposable PostgreSQL and a mocked webhook |
+| `npm run build` | Production compilation, TypeScript checks and page generation |
+| `node tests/browser.mjs` | Edge walkthrough covering rider, driver, anonymous tracking, offline receipt, safety, tipping and dispute printing |
 
-### Driver Dashboard
-- Rating summary, Razorpay earnings, active/pending counts
-- Accept → wait for payment → start → complete workflow
-- Profile CRUD (name, village, vehicle details)
+Leave `DATABASE_URL` unset for tests. For the browser walkthrough, install Microsoft Edge and run `npm run dev -- -H localhost -p 3056` in a separate terminal. Use a fresh demo database because the test completes a ride and flags a vehicle. Screenshots are written to `test-results/`.
 
-### Admin Dashboard
-- Pending verifications inbox
-- Verify drivers before they appear to customers
-- Platform stats: drivers, bookings, pending count
+## Deployment
 
----
+Run a persistent Node server behind HTTPS with a dedicated PostgreSQL database. Disable reverse-proxy buffering for server-sent events. Set environment variables in the deployment platform or an ignored root `.env` file.
 
-## Tech Stack
+| Variable | Configuration |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string. Use TLS for a remote database. Omitting it enables the local embedded demo. |
+| `OPS_WEBHOOK_URL` | HTTPS endpoint for high-priority alerts. Deduplicate by the `Idempotency-Key` header. Without an endpoint, tickets stay in the database. |
+| `ROUTING_URL` | OSRM base URL without a trailing slash. The demo defaults to the public routing service. |
+| `DEMO_MODE` | Leave unset with a production database. Enabling this allows simulated driver controls. |
+| `LOCAL_DB` | Optional embedded database path. Use `memory://` for a disposable local run. |
 
-| Layer | Technology |
-|-------|------------|
-| Frontend | React 19, Vite, Tailwind CSS, React Router 6, Axios, Leaflet |
-| Backend | Java 17, Spring Boot 3.3, Spring Security, Spring Data MongoDB |
-| Auth | JWT (jjwt), BCrypt |
-| Payments | Razorpay Java SDK |
-| Maps | OpenStreetMap, Nominatim, OSRM |
-| AI | Spring AI + Groq (Llama 3) |
-| Database | MongoDB Atlas |
-| Real-time | Server-Sent Events (SSE) |
+```sh
+npm run build
+npm run driver -- "Driver Name" "MH 12 AB 1234" "Swift Dzire" Pune "AC,NON_AC"
+npm start
+```
 
----
+The driver command reads the root `.env` file and prints the access key once. Store it privately. Use `AC` or `NON_AC` for a single cabin opt-in. Drivers open `/driver`, enter the key and allow location access.
 
-Built for rural India — transparent fares, verified local drivers, and community-first mobility.
+### Operational limits
+
+- Rider history is tied to a browser cookie. Clearing it removes access to previous trips. Legacy MongoDB data is not imported.
+- Keep the rider screen open during matching and the driver tab active for GPS. Street tiles come from OpenFreeMap. A diagram replaces unavailable tiles. Only demo mode permits estimated distances when routing fails.
+- A failed AC check requires manual vehicle review before AC dispatch can resume. The sample fares and fees need local validation before commercial use.
+- Support tickets retain up to 20 recent driver GPS points. Failed deliveries retry while the server runs. A ticket does not contact emergency services.
+- Before a public launch, establish driver verification, account recovery, location retention rules, abuse controls, a staffed operations channel and suitable mapping service capacity.
