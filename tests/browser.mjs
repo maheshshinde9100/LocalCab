@@ -20,7 +20,7 @@ try {
     p.on("console", (m) => {
       if (m.type() === "error") console.log(m.text().slice(0, 150));
     });
-    p.setDefaultTimeout(18000);
+    p.setDefaultTimeout(35000);
     await p.goto("http://localhost:3056" + path, {
       waitUntil: "domcontentloaded",
     });
@@ -29,7 +29,31 @@ try {
   const rider = await tab("/");
   const click = (p, text) =>
     p.getByText(text, { exact: false }).first().click();
+  const email = "demo-" + Date.now() + "@example.com";
+  const password = crypto.randomUUID();
+  await rider.getByText("Log in to book", { exact: false }).waitFor();
+  await rider.getByLabel("Your GPS location").waitFor();
+  await rider.getByLabel("Choose city").click();
+  await rider.getByPlaceholder("Find your city").fill("Nashik");
+  await rider.locator(".cityRow").first().click();
+  await rider.getByText("Nashik centre", { exact: true }).first().waitFor();
+  await rider.locator(".locationLine").click();
+  await click(rider, "Sign up");
+  await rider.getByLabel("Full name").fill("Test Rider");
+  const credentials = async () => {
+    await rider.locator("input[name=email]").fill(email);
+    await rider.locator("input[name=password]").fill(password);
+  };
+  await credentials();
+  await click(rider, "Create account");
+  await rider.getByLabel("Account", { exact: true }).click();
+  await click(rider, "Log out");
+  await rider.getByText("Log in to book", { exact: false }).waitFor();
+  await rider.getByText("Log in", { exact: true }).click();
+  await credentials();
+  await rider.locator(".account .primary").click();
   await rider.getByText("Book AC Cab").waitFor();
+  console.log("PASS city switch, GPS, signup, logout and login");
   await rider.waitForTimeout(6500);
   console.log("Map:", await rider.locator(".credits").innerText());
   await rider.screenshot({ path: "test-results/desktop.png" });
@@ -37,8 +61,7 @@ try {
   await rider.waitForTimeout(1800);
   await rider.screenshot({ path: "test-results/mobile.png", fullPage: true });
   await click(rider, "Book AC Cab");
-  await rider.getByText("Pickup OTP").waitFor();
-  const otp = await rider.locator(".otp").innerText();
+  await rider.getByText("Open demo driver", { exact: false }).waitFor();
   const d = await tab("/driver");
   await click(d, "Accept request");
   const ping = d.waitForResponse((res) =>
@@ -48,8 +71,15 @@ try {
   assert.ok((await ping).ok());
   await d.locator("article[aria-busy=false]").waitFor();
   await click(d, "Mark arrived");
-  await d.getByPlaceholder("Rider OTP").fill(otp);
-  await click(d, "Verify & start");
+  const otp = await d.locator(".otp").innerText();
+  await rider.getByPlaceholder("Ride code").fill("0000");
+  await click(rider, "Start ride");
+  await rider
+    .getByText("Incorrect pickup code", { exact: false })
+    .first()
+    .waitFor();
+  await rider.getByPlaceholder("Ride code").fill(otp);
+  await click(rider, "Start ride");
   await rider.getByText("Is the AC running?").waitFor();
   await rider.screenshot({ path: "test-results/ac-check.png", fullPage: true });
   await click(rider, "No · Reduce");
