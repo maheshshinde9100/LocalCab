@@ -1,0 +1,27 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1" /><meta
+  charset="utf-8"
+/><title>LocalCab receipt</title
+><style>
+  body {
+    background: #f7f5ec;
+    color: #20231e;
+    font: 17px/1.7 system-ui;
+    margin: 8vw;
+  }
+  pre {
+    white-space: pre-wrap;
+    font: inherit;
+  }
+  b {
+    color: #b33512;
+  }
+</style>
+<h1>LocalCab</h1>
+<b>Offline · Last saved receipt</b>
+<pre></pre>
+<a href="/">Reconnect</a>
+<script>
+  document.querySelector("pre").textContent =
+    localStorage.getItem("receipt") || "No saved ride on this device.";
+</script>
