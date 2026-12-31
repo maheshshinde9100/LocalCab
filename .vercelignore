@@ -1,0 +1,8 @@
+.env*
+.vercel.env*
+.legacy-env/
+.data/
+test-results/
+outputs/
+*.log
+*.tsbuildinfo

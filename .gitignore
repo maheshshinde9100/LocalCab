@@ -1,4 +1,6 @@
 .env*
+.vercel.env
+.vercel/
 .legacy-env/
 node_modules/
 .next/
