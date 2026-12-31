@@ -8,7 +8,12 @@ type Transaction = <T>(fn: (q: Query) => Promise<T>) => Promise<T>;
 async function connect(): Promise<Transaction> {
   let tx: Transaction;
   if (process.env.DATABASE_URL) {
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    const pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 4,
+      connectionTimeoutMillis: 8000,
+    });
+    pool.on("error", () => console.error("Database connection interrupted"));
     tx = async (fn) => {
       const c = await pool.connect();
       try {
@@ -23,8 +28,25 @@ async function connect(): Promise<Transaction> {
         c.release();
       }
     };
-    await pool.query(schema);
+    // Serialize migrations across concurrent serverless cold starts.
+    try {
+      await tx(async (q) => {
+        await q("SELECT pg_advisory_xact_lock(64280101)");
+        await q(
+          "CREATE TABLE IF NOT EXISTS cab_versions(version integer PRIMARY KEY)",
+        );
+        if (!(await q("SELECT 1 FROM cab_versions WHERE version=1")).length) {
+          await q(schema);
+          await q("INSERT INTO cab_versions VALUES(1)");
+        }
+      });
+    } catch (error) {
+      await pool.end();
+      throw error;
+    }
   } else {
+    if (process.env.VERCEL)
+      throw new Error("DATABASE_URL is required on Vercel");
     const { PGlite } = await import("@electric-sql/pglite");
     const db = new PGlite(process.env.LOCAL_DB || "./.data");
     await db.exec(schema);
@@ -79,7 +101,10 @@ const globalDb = globalThis as typeof globalThis & {
   cabDb?: Promise<Transaction>;
 };
 export async function transaction<T>(fn: (q: Query) => Promise<T>) {
-  const tx = await (globalDb.cabDb ??= connect());
+  const tx = await (globalDb.cabDb ??= connect().catch((error) => {
+    globalDb.cabDb = undefined;
+    throw error;
+  }));
   return tx(fn);
 }
 export type { Query };
