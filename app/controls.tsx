@@ -12,14 +12,21 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { cityNames, type City, type Ride, money } from "@/lib/model";
-export type User = { name: string; email: string };
+export type User = {
+  name: string;
+  email: string;
+  google?: boolean;
+  driver?: boolean;
+};
 export type Api = (op: string, args?: object) => Promise<any>;
 export function Account({
   signup,
+  google,
   change,
   submit,
 }: {
   signup: boolean;
+  google?: () => void;
   change: () => void;
   submit: (data: object) => void;
 }) {
@@ -44,6 +51,14 @@ export function Account({
           ? "Create a rider account to confirm bookings and keep your receipts."
           : "Log in to book or pick up where you left off."}
       </p>
+      {google && (
+        <>
+          <button className="item google" type="button" onClick={google}>
+            Continue with Google <ArrowRight size={17} />
+          </button>
+          <small className="divider">or use email</small>
+        </>
+      )}
       {signup && (
         <label>
           Full name
