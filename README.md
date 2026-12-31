@@ -2,7 +2,9 @@
 
 # LocalCab
 
-**A rider-first cab booking application across Maharashtra**
+**Bike, auto and cab booking across Maharashtra**
+
+Developed by [Mahesh Shinde](https://github.com/maheshshinde9100) · [maheshshinde9100@gmail.com](mailto:maheshshinde9100@gmail.com)
 
 Next.js App Router · TypeScript · PostgreSQL · MapLibre · Three.js
 
@@ -81,7 +83,7 @@ These are sample rates from [the fare model](lib/model.ts). The app rounds dista
 
 ### Accounts and online payments
 
-Sign up with a name, email and password. Rider accounts use salted scrypt password hashes, login attempt limits and revocable 30-day sessions. The arrival code is separate from account authentication. Once the driver marks arrival, the assigned driver sees a four-digit code. Only the signed-in rider who booked the trip can submit it.
+When configured, use **Continue with Google** on either account form. You can also sign up with a name, email and password. Rider accounts use salted scrypt password hashes, login attempt limits and revocable 30-day sessions. The arrival code is separate from account authentication. Once the driver marks arrival, the assigned driver sees a four-digit code. Only the signed-in rider who booked the trip can submit it.
 
 Razorpay checkout opens after completion or a paid cancellation. The server creates an INR order from the final stored fare or fee, reuses the order on retries, verifies the checkout signature and fetches the payment to confirm the order, currency, amount and captured status. Reopening checkout reconciles a previously captured payment. The demo accepts only test keys. Never commit keys or use live credentials in a demo.
 
@@ -196,7 +198,11 @@ stateDiagram-v2
 | --- | --- | --- |
 | `/` | Rider | Select a city and pickup, then compare AC, Non-AC, Auto and Bike |
 | `/login`, `/signup` | Public | Sign in or register a rider account |
-| `/rides` | Rider session | Reopen rides from your account |
+| `/rides` | Rider session | Review trips, payment status and fares, rate completed trips and rebook |
+| `/account` | Rider session | Manage Home and Work, connect Google to a password account |
+| `/about`, `/safety`, `/help` | Public | Developer details, ride safety and booking help |
+| `/api/auth/google`, `/api/auth/google/callback` | OAuth 2.0 | Start and finish Google sign-in |
+| `/api/maintenance` | Cron bearer token | Prune expired sessions, links and old unused quotes and retry an alert |
 | `/trip/[id]` | Booking owner | Track, rematch, verify AC, share, report and tip |
 | `/driver` | Driver key or local demo | Respond to offers, share GPS, display the pickup code and complete rides |
 | `/track/[token]` | Valid link | Follow an active ride without signing in |
@@ -218,6 +224,10 @@ Open [localhost:3000](http://localhost:3000). Run only one server per embedded d
 
 ### Try a complete ride
 
+For a one-tab demo, sign up, select a vehicle, book and choose **Use automatic demo driver**. The simulated driver arrives in about nine seconds. Enter the code shown in the demo message, start the ride and wait about 30 seconds for completion. Return to an active trip from **Resume your ride**. The automatic driver advances when the rider screen reads the trip. Only demo mode offers simulation.
+
+For a manual two-tab walkthrough, follow these steps.
+
 1. Sign up or log in. Choose a city, pickup and destination. Select **AC Cab** and book while the quote is valid.
 2. Select **Open demo driver** in the same browser. Accept the offer and leave the rider tab open.
 3. Select **Simulate drive to pickup**, mark arrival and read the driver’s code. Enter that code on the rider screen and select **Start ride**.
@@ -231,7 +241,9 @@ To test a stall separately, accept an offer and leave the driver stationary for 
 
 | Command | What it checks |
 | --- | --- |
-| `npm test` | Transaction tests using disposable PostgreSQL and a mocked webhook |
+| `npm test` | Disposable PostgreSQL, mock Google token and key endpoints, production driver policy, payment and webhook tests |
+| `node tests/booking.mjs` | Mobile automatic ride, 3D markers, saved places, recovery, ratings and rebooking |
+| `npm run check:vercel` | Local configuration format check without displaying values or calling providers |
 | `npm run build` | Production compilation, TypeScript checks and page generation |
 | `node tests/checkout.mjs` | Opens a test-mode Razorpay checkout for a completed Nashik auto ride. Set `TEST_BANK=1` to exercise the simulated bank success path |
 | `node tests/browser.mjs` | Edge walkthrough covering rider, driver, anonymous tracking, offline receipt, safety, tipping and dispute printing |
@@ -240,10 +252,23 @@ Leave `DATABASE_URL` unset for tests. For the browser walkthrough, install Micro
 
 ## Deployment
 
-Run a persistent Node server behind HTTPS with a dedicated PostgreSQL database. Disable reverse-proxy buffering for server-sent events. Set environment variables in the deployment platform or an ignored root `.env` file.
+### Vercel and Google OAuth 2.0
+
+1. Use a dedicated PostgreSQL database with TLS and a connection pool. Use the pooled URI as `DATABASE_URL`. The first connection runs the schema under a PostgreSQL advisory lock. The database role needs permission to create and alter the application schema. Vercel requires a remote database and production rejects demo mode.
+2. Set `APP_URL` to your HTTPS production origin, for example `https://rides.example.com`. Create a **Web application** client in [Google Cloud](https://console.cloud.google.com/auth/clients). Configure the consent screen and register the exact callback `https://rides.example.com/api/auth/google/callback` with your domain substituted. For local testing add `http://localhost:3000/api/auth/google/callback` and use `APP_URL=http://localhost:3000` in `.env.local` with development OAuth credentials.
+3. Fill the ignored `.vercel.env` file. On a fresh clone copy `.vercel.env.example` and generate each missing app secret independently with `node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"`. Keep the populated file private. Run `npm run check:vercel` to check for missing values.
+4. Import the populated variables into the project's **Production** environment in Vercel and deploy with the Next.js preset and Node.js 24. The local file is excluded from uploads. Use a separate database and credentials for previews. Keep both Razorpay fields blank for cash-only bookings.
+5. Sign in on the configured domain and test **My account**, logout, sign-in and ride recovery. A password account with a matching email must first log in with its password, then explicitly connect Google from **My account**. The server uses [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), authorization code with PKCE, a signed ten-minute flow cookie, state, nonce and signed ID token verification. Provider tokens are discarded. The app stores the stable subject ID and uses revocable LocalCab sessions.
+6. Provision approved drivers using the command below with the production database configured. A driver can use their key for a 12-hour session, or sign in with a Google-linked account and explicitly link the key on `/driver`. Linking retires standalone key login for that vehicle. Drivers must allow GPS, stay online and be within 100 m of pickup and 200 m of drop-off to mark those stages. Dashboard totals are gross fares, not payout confirmations.
+
+For a persistent Node host, disable proxy buffering for server-sent events. Vercel receives short streams that automatically reconnect. Configure environment variables in the deployment platform or an ignored root `.env` file.
 
 | Variable | Configuration |
 | --- | --- |
+| `APP_URL` | Canonical HTTPS app origin without a path. The sign-in button only appears on this origin when configured. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Web client credentials issued by Google. |
+| `OAUTH_SECRET` | Private signing secret for the Google flow cookie. |
+| `CRON_SECRET` | Separate bearer secret for [Vercel Cron](https://vercel.com/docs/cron-jobs/manage-cron-jobs). The daily maintenance job runs at 02:00 UTC. |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Matched gateway credentials. Use test mode locally and automatic capture. The secret stays on the server. |
 | `DATABASE_URL` | PostgreSQL connection string. Use TLS for a remote database. Omitting it enables the local embedded demo. |
 | `OPS_WEBHOOK_URL` | HTTPS endpoint for high-priority alerts. Deduplicate by the `Idempotency-Key` header. Without an endpoint, tickets stay in the database. |
@@ -261,8 +286,8 @@ The driver command reads the root `.env` file and prints the access key once. St
 
 ### Operational limits
 
-- Sign in again to recover account history. Email ownership checks and password recovery are not configured. Legacy MongoDB data is not imported.
-- Keep the rider screen open during matching and the driver tab active for GPS. Street tiles come from OpenFreeMap. A diagram replaces unavailable tiles. Only demo mode permits estimated distances when routing fails.
+- Sign in again to recover account history. Password-only accounts do not have email verification or password recovery. Legacy MongoDB data is not imported.
+- Online drivers poll their inbox and can match waiting riders. Search expires after three minutes on the next dispatch check. Keep the driver tab active for GPS. Street tiles come from OpenFreeMap. A diagram replaces unavailable tiles. Only demo mode permits estimated distances when routing fails.
 - A failed AC check requires manual vehicle review before AC dispatch can resume. The sample fares and fees need local validation before commercial use.
-- Support tickets retain up to 20 recent driver GPS points. Failed deliveries retry while the server runs. A ticket does not contact emergency services.
+- Support tickets retain up to 20 recent driver GPS points. New alerts trigger an immediate delivery attempt. Failed deliveries retry on a persistent server every 30 seconds. On Vercel the daily job retries one pending alert. Provide a monitored queue with faster retries before relying on urgent response. A ticket does not contact emergency services.
 - Before a public launch, establish driver verification, account recovery, location retention rules, abuse controls, a staffed operations channel and suitable mapping service capacity.
