@@ -97,6 +97,17 @@ async function quote(rider: string, input: unknown) {
   return data;
 }
 async function event(q: Query, t: any, state: string) {
+  if (ended.includes(state) && t.state === "SEARCHING") {
+    await q("UPDATE trips SET driver=NULL WHERE id=$1", [t.id]);
+    t.driver = null;
+  }
+  if (ended.includes(state) && t.driver) {
+    const [row] = await q(
+      `UPDATE trips SET driver_snapshot=(SELECT to_jsonb(d) FROM (SELECT id,name,car,vehicle,lat,lng FROM drivers WHERE id=$1) d) WHERE id=$2 RETURNING driver_snapshot`,
+      [t.driver, t.id],
+    );
+    t.driver_snapshot = row.driver_snapshot;
+  }
   await q("UPDATE trips SET state=$1 WHERE id=$2", [state, t.id]);
   await q("INSERT INTO events(trip,driver,state) VALUES($1,$2,$3)", [
     t.id,
@@ -107,6 +118,12 @@ async function event(q: Query, t: any, state: string) {
 }
 async function dispatch(q: Query, t: any, now: number) {
   if (t.state !== "SEARCHING") return;
+  if (now - new Date(t.search_since).getTime() >= 180000) {
+    t.driver = null;
+    await q("UPDATE trips SET driver=NULL WHERE id=$1", [t.id]);
+    await event(q, t, "CANCELLED_FREE");
+    return;
+  }
   if (
     t.driver &&
     (
@@ -120,10 +137,11 @@ async function dispatch(q: Query, t: any, now: number) {
   const p = t.data.pickup;
   const [d] = await q(
     `SELECT * FROM drivers d WHERE city=$1 AND $2=ANY(modes) AND ($2<>'AC' OR NOT review)
- AND (($3 AND secret IS NULL) OR seen>$4) AND NOT EXISTS(SELECT 1 FROM offers WHERE trip=$5 AND driver=d.id)
+ AND (($3 AND secret IS NULL) OR (NOT $3 AND secret IS NOT NULL AND seen>$4)) AND NOT EXISTS(SELECT 1 FROM offers WHERE trip=$5 AND driver=d.id)
+ AND d.account IS DISTINCT FROM $8
  AND NOT EXISTS(SELECT 1 FROM trips t WHERE t.driver=d.id AND ${active})
  ORDER BY (lat-$6)^2+((lng-$7)*0.95)^2 FOR UPDATE SKIP LOCKED LIMIT 1`,
-    [t.data.city, t.mode, demo, now - 60000, t.id, p.lat, p.lng],
+    [t.data.city, t.mode, demo, now - 60000, t.id, p.lat, p.lng, t.rider],
   );
   t.driver = d?.id ?? null;
   await q("UPDATE trips SET driver=$1 WHERE id=$2", [t.driver, t.id]);
@@ -131,10 +149,13 @@ async function dispatch(q: Query, t: any, now: number) {
     await q("INSERT INTO offers VALUES($1,$2,$3)", [t.id, d.id, now + 45000]);
 }
 async function snapshot(q: Query, t: any, role: string, now: number) {
-  const [driver] = await q(
-    "SELECT id,name,car,vehicle,lat,lng FROM drivers WHERE id=$1",
-    [t.driver],
-  );
+  const [driver] = ended.includes(t.state)
+    ? [t.driver_snapshot]
+    : t.state === "SEARCHING" && role !== "driver" && !demo
+      ? []
+      : await q("SELECT id,name,car,vehicle,lat,lng FROM drivers WHERE id=$1", [
+          t.driver,
+        ]);
   const points = (
     await q(
       "SELECT lat,lng FROM gps WHERE trip=$1 AND driver=$2 ORDER BY id DESC LIMIT 100",
@@ -149,18 +170,33 @@ async function snapshot(q: Query, t: any, role: string, now: number) {
     pickup: t.data.pickup,
     dropoff: t.data.dropoff,
     path: t.data.path,
+    mode: t.mode,
   };
   if (role === "contact") return shared;
   const ride = { ...shared, quote: t.data, mode: t.mode, start: t.start };
   if (role === "driver")
-    return { ...ride, otp: t.state === "ARRIVED" ? t.otp : undefined };
+    return {
+      ...ride,
+      payment: t.payment,
+      simulated: !!t.simulation,
+      otp: t.state === "ARRIVED" ? t.otp : undefined,
+    };
   const incidents = await q(
     "SELECT driver,vehicle,mode,point,extract(epoch from at)::float8*1000 as at FROM incidents WHERE trip=$1 ORDER BY id",
     [t.id],
   );
   return {
     ...ride,
-    otp: t.start ? t.otp : undefined,
+    otp:
+      t.start || (demo && t.simulation && t.state === "ARRIVED")
+        ? t.otp
+        : undefined,
+    simulated: !!t.simulation,
+    rating: t.rating,
+    searchSeconds: Math.max(
+      0,
+      180 - Math.floor((now - new Date(t.search_since).getTime()) / 1000),
+    ),
     payment: t.payment,
     paid: t.paid,
     remaining: Math.max(0, 151 - Math.floor((now - t.progress) / 1000)),
@@ -171,6 +207,85 @@ async function snapshot(q: Query, t: any, role: string, now: number) {
     incidents,
     ticket: !!(await q("SELECT 1 FROM tickets WHERE trip=$1", [t.id])).length,
   };
+}
+// Progress from timestamps so a serverless instance can resume a demo after a reload.
+async function advanceDemo(q: Query, t: any, now: number) {
+  if (!["ACCEPTED", "MOVING_TO_PICKUP", "IN_TRIP"].includes(t.state)) return;
+  const travelling = t.state === "IN_TRIP";
+  const progress = Math.min(
+    1,
+    Math.max(
+      0,
+      travelling ? (now - t.start) / 30000 : (now - t.simulation) / 9000,
+    ),
+  );
+  const { pickup, dropoff, path } = t.data;
+  const line = travelling
+    ? path
+    : [
+        [pickup.lng - 0.003, pickup.lat + 0.003],
+        [pickup.lng, pickup.lat],
+      ];
+  const step = (line.length - 1) * progress;
+  const i = Math.min(line.length - 2, Math.floor(step));
+  const [lng, lat] = line[i].map(
+    (x: number, j: number) => x + (line[i + 1][j] - x) * (step - i),
+  );
+  const p = progress === 1 ? (travelling ? dropoff : pickup) : { lng, lat };
+  await q("UPDATE drivers SET lat=$1,lng=$2 WHERE id=$3", [
+    p.lat,
+    p.lng,
+    t.driver,
+  ]);
+  await q("INSERT INTO gps(trip,driver,lat,lng) VALUES($1,$2,$3,$4)", [
+    t.id,
+    t.driver,
+    p.lat,
+    p.lng,
+  ]);
+  if (progress === 1) {
+    await event(q, t, travelling ? "COMPLETED" : "ARRIVED");
+  } else if (t.state === "ACCEPTED" && progress > 0.15)
+    await event(q, t, "MOVING_TO_PICKUP");
+}
+export const driverOps = [
+  "inbox",
+  "ping",
+  "accept",
+  "arrive",
+  "offline",
+  "finish",
+  "decline",
+  "release",
+  "driverStats",
+];
+export async function driverLogin(key: string, account?: string) {
+  requireThat(!demo, "Driver credentials are disabled in demo mode");
+  const session = token();
+  await transaction(async (q) => {
+    const [driver] = await q(
+      "SELECT id FROM drivers WHERE secret=$1 AND account IS NULL FOR UPDATE",
+      [hash(key)],
+    );
+    requireThat(key && driver, "Invalid or already linked driver key");
+    if (account) {
+      const [google] = await q("SELECT 1 FROM google_accounts WHERE rider=$1", [
+        account,
+      ]);
+      requireThat(google, "Connect Google to your account first");
+      await q("UPDATE drivers SET account=$1 WHERE id=$2", [
+        account,
+        driver.id,
+      ]);
+      await q("DELETE FROM driver_sessions WHERE driver=$1", [driver.id]);
+    } else {
+      await q(
+        "INSERT INTO driver_sessions VALUES($1,$2,now()+interval '12 hours')",
+        [hash(session), driver.id],
+      );
+    }
+  });
+  return session;
 }
 export async function service(
   rider: string,
@@ -192,9 +307,41 @@ export async function service(
       requireThat(t, "Tracking link expired or ride ended");
       return snapshot(q, t, "contact", now);
     }
+    if (op === "profile") {
+      const [trip] = await q(
+        "SELECT id FROM trips t WHERE t.rider=$1 AND " + active,
+        [rider],
+      );
+      const saved = await q(
+        "SELECT label,city,place FROM saved_places WHERE rider=$1 ORDER BY label",
+        [rider],
+      );
+      return { activeRide: trip?.id, saved };
+    }
+    if (op === "savePlace" || op === "forgetPlace") {
+      const label = z.enum(["Home", "Work"]).parse(body.label);
+      if (op === "forgetPlace")
+        await q("DELETE FROM saved_places WHERE rider=$1 AND label=$2", [
+          rider,
+          label,
+        ]);
+      else {
+        const city = z.enum(cityNames).parse(body.city);
+        const p = place.parse(body.place);
+        requireThat(
+          distance(places(city)[0], p) < 50000,
+          "Outside the city service area",
+        );
+        await q(
+          "INSERT INTO saved_places VALUES($1,$2,$3,$4) ON CONFLICT(rider,label) DO UPDATE SET city=excluded.city,place=excluded.place",
+          [rider, label, city, JSON.stringify(p)],
+        );
+      }
+      return {};
+    }
     if (op === "history")
       return q(
-        "SELECT t.id,state,created,data->'dropoff'->>'name' AS destination FROM trips t JOIN quotes q ON q.id=t.quote WHERE t.rider=$1 ORDER BY created DESC LIMIT 30",
+        "SELECT t.id,state,created,mode,fee,paid,payment,rating,data->'dropoff'->>'name' AS destination,data->'pickup'->>'name' AS origin,data->mode->'total' AS total FROM trips t JOIN quotes q ON q.id=t.quote WHERE t.rider=$1 ORDER BY created DESC LIMIT 30",
         [rider],
       );
     if (op === "book") {
@@ -225,20 +372,31 @@ export async function service(
       await dispatch(q, t, now);
       return { id: t.id };
     }
-    const isDriver = [
-      "inbox",
-      "ping",
-      "accept",
-      "arrive",
-
-      "finish",
-      "decline",
-    ].includes(op);
+    const isDriver = driverOps.includes(op);
     let d;
     if (isDriver && (!demo || key)) {
-      [d] = await q("SELECT * FROM drivers WHERE secret=$1", [hash(key)]);
-      requireThat(key && d, "Enter a valid driver key");
-      if (body.point) {
+      [d] = await q(
+        "SELECT * FROM drivers WHERE account=$1 OR (account IS NULL AND id IN (SELECT driver FROM driver_sessions WHERE token=$2 AND expires>now())) ORDER BY account NULLS LAST LIMIT 1",
+        [rider, hash(key)],
+      );
+      requireThat(d && !demo, "Sign in as a driver to continue");
+      if (op === "driverStats") {
+        const [totals] = await q(
+          `SELECT COUNT(*)::int AS rides,COALESCE(SUM((q.data->t.mode->>'total')::int),0)::int AS fares,ROUND(AVG(t.rating),1) AS rating FROM trips t JOIN quotes q ON q.id=t.quote WHERE t.driver=$1 AND t.state='COMPLETED'`,
+          [d.id],
+        );
+        return { ...totals, name: d.name, vehicle: d.vehicle, city: d.city };
+      }
+      if (op === "offline") {
+        await q("UPDATE drivers SET seen=NULL WHERE id=$1", [d.id]);
+        await q("DELETE FROM driver_sessions WHERE token=$1", [hash(key)]);
+        await q("UPDATE offers SET expires=0 WHERE driver=$1 AND expires>$2", [
+          d.id,
+          now,
+        ]);
+        return {};
+      }
+      if (body.point && op === "inbox") {
         const p = point.parse(body.point);
         await q("UPDATE drivers SET lat=$1,lng=$2,seen=$3 WHERE id=$4", [
           p.lat,
@@ -249,6 +407,15 @@ export async function service(
       }
     }
     if (op === "inbox") {
+      if (d) {
+        // Recover stale offers and match waiting riders even if their tabs closed.
+        const waiting = await q(
+          base +
+            `WHERE t.state='SEARCHING' AND q.data->>'city'=$1 AND (t.driver IS NULL OR t.driver=$2 OR NOT EXISTS(SELECT 1 FROM offers o WHERE o.trip=t.id AND o.driver=t.driver AND o.expires>$3)) ORDER BY t.created LIMIT 8 FOR UPDATE OF t SKIP LOCKED`,
+          [d.city, d.id, now],
+        );
+        for (const trip of waiting) await dispatch(q, trip, now);
+      }
       const [t] = await q(
         base +
           "WHERE " +
@@ -259,7 +426,7 @@ export async function service(
       );
       if (!t) return null;
       await dispatch(q, t, now);
-      if (!t.driver || (d && d.id !== t.driver)) return null;
+      if (!t.driver || t.simulation || (d && d.id !== t.driver)) return null;
       return snapshot(q, t, "driver", now);
     }
     const [t] = await q(
@@ -275,7 +442,24 @@ export async function service(
         states.includes(t.state),
         "Action unavailable for this ride state",
       );
+    if (op === "simulate") {
+      inState("SEARCHING");
+      requireThat(
+        demo &&
+          t.driver &&
+          !t.simulation &&
+          now - new Date(t.search_since).getTime() < 180000,
+        "Demo driver unavailable",
+      );
+      await q("UPDATE trips SET simulation=$1,progress=$1 WHERE id=$2", [
+        now,
+        t.id,
+      ]);
+      await event(q, t, "ACCEPTED");
+      return {};
+    }
     if (op === "read") {
+      if (demo && t.simulation) await advanceDemo(q, t, now);
       await dispatch(q, t, now);
       return snapshot(q, t, "rider", now);
     }
@@ -299,6 +483,15 @@ export async function service(
       await event(q, t, "IN_TRIP");
       return {};
     }
+    if (op === "rate") {
+      inState("COMPLETED");
+      requireThat(t.rating === null, "Ride already rated");
+      await q("UPDATE trips SET rating=$1 WHERE id=$2", [
+        z.number().int().min(1).max(5).parse(body.rating),
+        t.id,
+      ]);
+      return {};
+    }
     if (op === "tip") {
       inState("COMPLETED");
       requireThat(t.tip === null, "Tip already recorded");
@@ -310,12 +503,27 @@ export async function service(
     }
     requireThat(!ended.includes(t.state), "Ride ended");
     if (isDriver) {
+      requireThat(!t.simulation, "Automatic demo in progress");
       requireThat(t.driver && body.driver === t.driver, "Assignment changed");
       const [driver] = await q("SELECT * FROM drivers WHERE id=$1 FOR UPDATE", [
         t.driver,
       ]);
-      if (op === "accept" || op === "decline") {
+      if (op === "release") {
+        inState("ACCEPTED", "MOVING_TO_PICKUP", "ARRIVED");
+        await event(q, t, "SEARCHING");
+        await q(
+          "UPDATE trips SET driver=NULL,progress=NULL,best=NULL,search_since=now(),otp=$1,blocked=NULL,attempts=0 WHERE id=$2",
+          [otp(), t.id],
+        );
+        t.driver = null;
+        t.search_since = new Date(now);
+        await dispatch(q, t, now);
+      } else if (op === "accept" || op === "decline") {
         inState("SEARCHING");
+        requireThat(
+          now - new Date(t.search_since).getTime() < 180000,
+          "Search expired",
+        );
         requireThat(
           (
             await q(
@@ -373,12 +581,19 @@ export async function service(
       } else if (op === "arrive") {
         inState("ACCEPTED", "MOVING_TO_PICKUP");
         requireThat(
-          distance(driver, t.data.pickup) <= 100,
+          (demo || now - Number(driver.seen) < 60000) &&
+            distance(driver, t.data.pickup) <= 100,
           "Move within 100 m of pickup",
         );
         await event(q, t, "ARRIVED");
       } else {
         inState("IN_TRIP");
+        requireThat(
+          demo ||
+            (now - Number(driver.seen) < 60000 &&
+              distance(driver, t.data.dropoff) <= 200),
+          "Move within 200 m of the destination with GPS on",
+        );
         await event(q, t, "COMPLETED");
       }
       return {};
@@ -401,8 +616,10 @@ export async function service(
         await q("UPDATE trips SET fee=$1 WHERE id=$2", [fee, t.id]);
         if (op === "rematch") {
           t.driver = null;
+          t.search_since = new Date(now);
+          t.simulation = null;
           await q(
-            "UPDATE trips SET driver=null,otp=$1,progress=null,best=null WHERE id=$2",
+            "UPDATE trips SET driver=null,otp=$1,progress=null,best=null,simulation=null,search_since=now(),driver_snapshot=NULL WHERE id=$2",
             [otp(), t.id],
           );
           await event(q, t, "SEARCHING");

@@ -291,6 +291,9 @@ export type Ride = {
   remaining: number;
   ac: boolean | null;
   tip: number | null;
+  rating: number | null;
+  simulated: boolean;
+  searchSeconds: number;
   incidents: {
     at: number;
     point: Point | null;

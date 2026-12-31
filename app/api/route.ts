@@ -3,15 +3,28 @@ import { payment, paymentMode } from "@/lib/payments";
 import { NextRequest, NextResponse, after } from "next/server";
 import { randomBytes, createHash } from "node:crypto";
 import { ZodError } from "zod";
-import { deliver, service, Problem } from "@/lib/service";
+import {
+  deliver,
+  service,
+  Problem,
+  driverLogin,
+  driverOps,
+} from "@/lib/service";
+import { googleSettings } from "@/lib/google";
 import { demo } from "@/lib/db";
 const options = {
   httpOnly: true,
-  sameSite: "strict",
+  sameSite: "lax",
   path: "/",
   maxAge: 86400 * 90,
 } as const;
 function allowed(req: NextRequest) {
+  if (
+    process.env.VERCEL &&
+    (!process.env.DATABASE_URL ||
+      (process.env.VERCEL_ENV === "production" && demo))
+  )
+    return false;
   return (
     !demo ||
     ["localhost", "127.0.0.1", "[::1]"].includes(req.nextUrl.hostname) ||
@@ -29,13 +42,17 @@ export async function POST(req: NextRequest) {
   const guest = req.cookies.get("lc")?.value || randomBytes(32).toString("hex");
   try {
     const body = await req.json();
-    const key =
-      body?.op === "inbox" && typeof body.key === "string"
-        ? body.key
-        : req.cookies.get("driver")?.value || "";
+    const key = req.cookies.get("driver")?.value || "";
     const op = body?.op;
-    const secure = req.nextUrl.protocol === "https:";
+    const secure = !!process.env.VERCEL || req.nextUrl.protocol === "https:";
     if (op === "logout") {
+      if (!demo) {
+        const account = await identify(session);
+        if (key || account?.driver)
+          await service(account?.id || "", key, { op: "offline" }).catch(
+            () => {},
+          );
+      }
       await logout(session);
       const res = NextResponse.json({ data: {} });
       for (const cookie of ["session", "lc", "driver"])
@@ -57,14 +74,20 @@ export async function POST(req: NextRequest) {
     const rider =
       account?.id ??
       "guest:" + createHash("sha256").update(guest).digest("hex");
-    const driverOp = [
-      "inbox",
-      "ping",
-      "accept",
-      "decline",
-      "arrive",
-      "finish",
-    ].includes(op);
+    if (op === "driverLogin" || op === "linkDriver") {
+      if (op === "linkDriver" && !account?.google)
+        throw new Problem("Connect Google first");
+      const token = await driverLogin(
+        typeof body.key === "string" ? body.key : "",
+        op === "linkDriver" ? account.id : undefined,
+      );
+      const res = NextResponse.json({ data: {} });
+      if (op === "linkDriver") res.cookies.delete("driver");
+      else
+        res.cookies.set("driver", token, { ...options, secure, maxAge: 43200 });
+      return res;
+    }
+    const driverOp = driverOps.includes(op);
     if (
       !account &&
       !["init", "quote"].includes(op) &&
@@ -80,7 +103,16 @@ export async function POST(req: NextRequest) {
       op === "init"
         ? {
             demo,
-            user: account ? { name: account.name, email: account.email } : null,
+            google: googleSettings()?.origin === req.headers.get("origin"),
+            user: account
+              ? {
+                  name: account.name,
+                  email: account.email,
+                  google: account.google,
+                  driver: account.driver,
+                }
+              : null,
+            support: !!process.env.OPS_WEBHOOK_URL,
             payments: paymentMode(),
           }
         : ["checkout", "confirmPayment"].includes(op)
@@ -95,13 +127,9 @@ export async function POST(req: NextRequest) {
     if (!req.cookies.has("lc"))
       res.cookies.set("lc", guest, {
         ...options,
-        secure: req.nextUrl.protocol === "https:",
+        secure,
       });
-    if (body.op === "inbox" && body.key !== undefined)
-      res.cookies.set("driver", key, {
-        ...options,
-        secure: req.nextUrl.protocol === "https:",
-      });
+    if (op === "offline") res.cookies.delete("driver");
     return res;
   } catch (e) {
     const msg =
@@ -111,7 +139,10 @@ export async function POST(req: NextRequest) {
           ? "Invalid request"
           : "Service unavailable. Please retry.";
     if (msg.startsWith("Service"))
-      console.error(e instanceof Error ? e.message : "Database error");
+      console.error(
+        "LocalCab API request failed",
+        e instanceof Error ? e.name : "Database error",
+      );
     return NextResponse.json(
       { error: msg },
       { status: msg.startsWith("Service") ? 503 : 400 },
@@ -133,7 +164,8 @@ export async function GET(req: NextRequest) {
           new TextEncoder().encode("data: " + JSON.stringify(v) + "\n\n"),
         );
       try {
-        while (!stop && !req.signal.aborted) {
+        const end = Date.now() + 24000;
+        while (!stop && !req.signal.aborted && Date.now() < end) {
           const rider = p.has("token") ? "" : (await identify(session))?.id;
           if (!p.has("token") && !rider)
             throw new Problem("Log in to view this ride");
@@ -148,9 +180,17 @@ export async function GET(req: NextRequest) {
             break;
           await new Promise((r) => setTimeout(r, 1800));
         }
+        if (!stop && !req.signal.aborted && Date.now() >= end)
+          send({ reconnect: true });
       } catch (e) {
-        if (!stop && !req.signal.aborted && e instanceof Problem)
-          send({ error: e.message });
+        if (
+          !stop &&
+          !req.signal.aborted &&
+          (e instanceof Problem || e instanceof ZodError)
+        )
+          send({
+            error: e instanceof Problem ? e.message : "Invalid ride link",
+          });
       } finally {
         if (!stop) controller.close();
       }
