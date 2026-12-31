@@ -101,7 +101,9 @@ export default function Street({
   person,
   locate,
   vehicle,
+  preview = false,
 }: {
+  preview?: boolean;
   person?: Point;
   locate?: () => void;
   vehicle: string;
@@ -133,6 +135,12 @@ export default function Street({
     const offset = -host.current.offsetLeft,
       w = host.current.clientWidth - offset,
       h = host.current.clientHeight;
+    if (m.getLayer("buildings"))
+      m.setLayoutProperty(
+        "buildings",
+        "visibility",
+        pitch ? "visible" : "none",
+      );
     m.fitBounds(
       [
         [lng1, lat1],
@@ -140,10 +148,10 @@ export default function Street({
       ],
       {
         padding: {
-          left: offset + w * (w < 500 ? 0.235 : 0.2),
-          right: w * (w < 500 ? 0.26 : 0.2),
-          top: h * 0.26,
-          bottom: h * 0.21,
+          left: offset + Math.min(132, w * 0.22),
+          right: Math.min(167, w * 0.31),
+          top: Math.max(86, h * 0.23),
+          bottom: Math.max(58, h * 0.18),
         },
         maxZoom: 16,
         duration: 400,
@@ -154,11 +162,20 @@ export default function Street({
   useEffect(() => {
     let gone = false,
       cleanup: (() => void) | undefined;
-    import("./car")
-      .then((t) => {
-        if (!gone && car.current) cleanup = t.taxi(car.current);
-      })
-      .catch(() => {});
+    if (pitch)
+      import("./car")
+        .then((t) => {
+          if (!gone && car.current)
+            cleanup = t.vehicleModel(car.current, vehicle);
+        })
+        .catch(() => {});
+    return () => {
+      gone = true;
+      cleanup?.();
+    };
+  }, [pitch, vehicle, !!driver]);
+  useEffect(() => {
+    let gone = false;
     import("maplibre-gl")
       .then((gl) => {
         if (gone || !host.current) return;
@@ -240,7 +257,12 @@ export default function Street({
                   "symbol-placement": i
                     ? ("point" as const)
                     : ("line" as const),
-                  "text-field": "{name:en}",
+                  "text-field": [
+                    "coalesce",
+                    ["get", "name:en"],
+                    ["get", "name"],
+                    "",
+                  ] as import("maplibre-gl").ExpressionSpecification,
                   "text-font": ["Noto Sans Regular"],
                   "text-size": i ? 14 : 11,
                 },
@@ -259,6 +281,7 @@ export default function Street({
           if (m.queryRenderedFeatures({ layers: ["roads"] }).length)
             setLive(true);
         });
+        m.on("webglcontextlost", () => setLive(false));
         m.on("move", () => redraw((x) => x + 1));
         m.on("sourcedata", (e) => {
           if (e.sourceId === "city" && e.tile && e.tile.state === "loaded")
@@ -279,7 +302,6 @@ export default function Street({
       .catch(() => {});
     return () => {
       gone = true;
-      cleanup?.();
       map.current?.remove();
       map.current = null;
     };
@@ -317,16 +339,29 @@ export default function Street({
   const start = project(a),
     end = project(b);
   const position = ([x, y]: number[]) => ({ left: x + "%", top: y + "%" });
-  const vehiclePosition = () => {
-    if (!driver) return position([start[0] - 3, start[1] + 6]);
-    const [x, y] = project(driver);
-    if (person) {
-      const [px, py] = project(person);
-      if (Math.abs(px - x) < 6 && Math.abs(py - y) < 9)
-        return { left: "calc(" + x + "% + 40px)", top: y + "%" };
-    }
-    return position([x, y]);
-  };
+  const marker = driver ? project(driver) : start;
+  const width = host.current
+    ? host.current.clientWidth + host.current.offsetLeft
+    : 800;
+  const height = host.current?.clientHeight || 500;
+  const close = (p: number[], v: number[], dx: number, dy: number) =>
+    Math.abs(p[0] - v[0]) * width < dx * 100 &&
+    Math.abs(p[1] - v[1]) * height < dy * 100;
+  const atPickup = person && close(start, project(person), 38, 55);
+  const collision = close(start, end, width < 530 ? 145 : 225, 88);
+  function vehiclePosition() {
+    const [x, y] = marker;
+    const overlap =
+      (person && close(marker, project(person), 48, 50)) ||
+      close(marker, start, 30, 34) ||
+      close(marker, end, 30, 34);
+    if (!overlap) return position(marker);
+    const dx = width < 530 ? 35 : 48;
+    return {
+      left: "calc(" + x + "% + " + (x > 60 ? -dx : dx) + "px)",
+      top: "calc(" + y + "% + 12px)",
+    };
+  }
   const line = (arr: number[][]) =>
     arr.map(([lng, lat]) => project({ lng, lat }).join(",")).join(" ");
   const route =
@@ -345,7 +380,12 @@ export default function Street({
     else setZoom((z) => Math.max(0.5, Math.min(1.6, z + n * 0.2)));
   }
   return (
-    <section className="map">
+    <section
+      className={
+        "map" + (atPickup ? " atPickup" : "") + (collision ? " crowded" : "")
+      }
+      aria-label="Ride route"
+    >
       <div
         ref={host}
         className="surface"
@@ -378,35 +418,37 @@ export default function Street({
         />
       </svg>
       <div className="pin" style={position(start)}>
-        <span>
+        <span title={a.name}>
           <i />
-          {a.name}
+          <bdi>{a.name}</bdi>
         </span>
       </div>
       <div className="pin dest" style={position(end)}>
-        <span>
+        <span title={b.name}>
           <Flag size={16} fill="currentColor" />
-          {b.name}
+          <bdi>{b.name}</bdi>
         </span>
       </div>
       <div
+        hidden={!preview && !driver}
         className="moving"
-        hidden={
-          vehicle === "AUTO" || vehicle === "BIKE" || (!!person && !driver)
-        }
-        ref={car}
+        role="img"
+        aria-label={(driver ? "Driver" : "Selected vehicle") + " · " + vehicle}
         style={vehiclePosition()}
       >
-        <img src="/cab.svg" alt="Cab" />
-      </div>
-      {(vehicle === "AUTO" || vehicle === "BIKE") && (!person || driver) && (
+        <div ref={car} className="model" />
         <img
-          className="moving twoWheeler"
-          alt={vehicle}
-          src={"/" + vehicle.toLowerCase() + ".svg"}
-          style={vehiclePosition()}
+          src={
+            vehicle === "AUTO"
+              ? "/auto.svg"
+              : vehicle === "BIKE"
+                ? "/bike.svg"
+                : "/cab.svg"
+          }
+          className={vehicle === "NON_AC" ? "silver" : ""}
+          alt=""
         />
-      )}
+      </div>
       {person && (
         <div
           className="personPin"
@@ -460,7 +502,11 @@ export default function Street({
             <Crosshair />
           </button>
         )}
-        <button onClick={() => setPitch(!pitch)}>
+        <button
+          className="pitch"
+          aria-label={pitch ? "Switch to 2D" : "Switch to 3D"}
+          onClick={() => setPitch(!pitch)}
+        >
           <Layers size={18} />
           {pitch ? "2D" : "3D"}
         </button>
