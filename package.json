@@ -2,6 +2,7 @@
   "name": "localcab",
   "private": true,
   "scripts": {
+    "check:vercel": "node scripts/check-vercel.mjs",
     "predev": "node scripts/map.mjs",
     "prebuild": "node scripts/map.mjs",
     "driver": "node --env-file=.env --import tsx scripts/driver.ts",
@@ -23,6 +24,7 @@
     "lucide-react": "^1.97.0",
     "maplibre-gl": "^6.23.1",
     "next": "^16.5.3",
+    "openid-client": "^6.9.1",
     "pg": "^8.23.1",
     "prettier": "^3.10.3",
     "react": "^19.3.1",

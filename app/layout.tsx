@@ -6,6 +6,9 @@ import "./rider.css";
 export const metadata = {
   icons: { icon: "/icon.svg" },
   title: "LocalCab — City rides",
+  authors: [
+    { name: "Mahesh Shinde", url: "https://github.com/maheshshinde9100" },
+  ],
   description: "Book and track rides across Maharashtra.",
   referrer: "no-referrer",
 };

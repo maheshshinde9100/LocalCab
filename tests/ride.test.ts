@@ -63,6 +63,49 @@ test("locked fares, stall, rematch, OTP, AC, safety and completion", async () =>
   await assert.rejects(act("tip", { amount: 30 }));
 });
 
+test("automatic demo ride, active ride recovery, rating, immutable history and search timeout", async () => {
+  assert.ok(!process.env.DATABASE_URL);
+  const [pickup, dropoff] = places("Satara");
+  const call = (op: string, args = {}) =>
+    service("auto-rider", "", { op, ...args });
+  const book = async () => {
+    const quote = await call("quote", { pickup, dropoff, city: "Satara" });
+    return (await call("book", { mode: "BIKE", id: quote.id })).id;
+  };
+  const id = await book();
+  assert.equal((await call("profile")).activeRide, id);
+  await call("simulate", { id });
+  await transaction((q) =>
+    q("UPDATE trips SET simulation=simulation-12000 WHERE id=$1", [id]),
+  );
+  const ride = await call("read", { id });
+  assert.equal(ride.state, "ARRIVED");
+  assert.ok(ride.otp);
+  await call("verify", { id, otp: ride.otp });
+  await transaction((q) =>
+    q("UPDATE trips SET start=start-31000 WHERE id=$1", [id]),
+  );
+  assert.equal((await call("read", { id })).state, "COMPLETED");
+  await assert.rejects(call("rate", { id, rating: 6 }));
+  await call("rate", { id, rating: 5 });
+  await assert.rejects(call("rate", { id, rating: 2 }));
+  await transaction((q) =>
+    q("UPDATE drivers SET lat=0 WHERE id=$1", [ride.driver.id]),
+  );
+  assert.equal((await call("read", { id })).driver.lat, dropoff.lat);
+  const [past] = await call("history");
+  assert.equal(past.total, ride.quote.BIKE.total);
+  assert.equal(past.rating, 5);
+  const timedOut = await book();
+  await transaction((q) =>
+    q(
+      "UPDATE trips SET search_since=now()-interval '181 seconds' WHERE id=$1",
+      [timedOut],
+    ),
+  );
+  assert.equal((await call("read", { id: timedOut })).state, "CANCELLED_FREE");
+  assert.equal((await call("profile")).activeRide, undefined);
+});
 test("expired quotes, cabin eligibility and fee confirmation", async () => {
   assert.ok(!process.env.DATABASE_URL);
   const [pickup, dropoff] = places("Mumbai");

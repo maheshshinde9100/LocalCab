@@ -271,12 +271,160 @@ footer {
     opacity: 0.55;
   }
 }
-.map:has(.personPin) .pin:not(.dest) span {
+.map.atPickup .pin:not(.dest) span {
   bottom: 54px;
 }
-.twoWheeler {
-  width: 82px;
+.moving,
+.personPin {
+  transition: none;
 }
+.moving {
+  width: 82px;
+  line-height: 0;
+  pointer-events: none;
+}
+.moving img {
+  width: 100%;
+  max-height: 82px;
+  object-fit: contain;
+}
+.model:not(:empty) + img {
+  display: none;
+}
+.pin bdi {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map.crowded .dest span {
+  top: 45px;
+  bottom: auto;
+}
+.map.crowded .dest span:after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: #de4a24;
+}
+.controls .pitch {
+  font-size: 10px;
+  flex-direction: column;
+}
+.pin {
+  z-index: 1;
+}
+.map.atPickup .pin:not(.dest) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.directory {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: center;
+  padding: clamp(18px, 4vw, 58px) 15px;
+  background:
+    radial-gradient(ellipse at top, #dae9da, transparent 75%), #f1f1e8;
+}
+.directory article {
+  width: min(640px, 100%);
+  max-height: none;
+  padding: clamp(20px, 4vw, 40px);
+}
+.directory article:has(aside) {
+  max-height: none;
+}
+.directory h1,
+.item,
+.profileBadge {
+  overflow-wrap: anywhere;
+}
+.directory h2 {
+  margin-top: 24px;
+}
+.directory summary {
+  cursor: pointer;
+  padding: 18px 0;
+  font-weight: 800;
+}
+.directory details {
+  border-bottom: 1px solid var(--line);
+}
+.directory details p {
+  margin-top: 0;
+}
+.profileBadge {
+  display: grid;
+  place-items: center;
+  border-radius: 20px;
+  width: 62px;
+  height: 62px;
+  font: 700 28px var(--head);
+  background: var(--ink);
+  color: white;
+  margin-bottom: 16px;
+}
+.pastTrip {
+  flex: 1;
+  min-width: 0;
+}
+.pastTrip strong {
+  display: block;
+  margin-bottom: 6px;
+}
+.saved,
+.rating div {
+  display: flex;
+  gap: 12px;
+}
+.rating {
+  margin: 20px 0;
+}
+.rating button {
+  padding: 8px 0;
+  color: #b97410;
+}
+.rating button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.google,
+.divider {
+  text-align: center;
+  justify-content: center;
+  margin-block: 15px;
+}
+.resume,
+.searching {
+  background: #fef1d9;
+  border-color: #f1d299;
+  padding: 13px;
+  border-radius: 12px;
+  justify-content: space-between;
+}
+article:has(aside) > :not(aside) {
+  visibility: hidden;
+}
+@media (max-width: 530px) {
+  .directory .item {
+    font-size: 13px;
+    padding: 10px;
+    gap: 7px;
+  }
+  .directory .item img {
+    width: 38px;
+  }
+  .map.crowded .dest span {
+    top: 28px;
+  }
+  .pin span {
+    max-width: min(125px, 32vw);
+  }
+  .fleet .choice b {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
 .controls {
   z-index: 2;
 }
@@ -539,7 +687,7 @@ aside > .sub {
     scale: 0.78;
     transform-origin: 0 0;
   }
-  .map:has(.personPin) .pin:not(.dest) span {
+  .map.atPickup .pin:not(.dest) span {
     bottom: 43px;
   }
   .locationLine {

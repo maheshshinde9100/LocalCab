@@ -6,6 +6,15 @@ CREATE TABLE IF NOT EXISTS trips(id uuid primary key,rider text references rider
 CREATE TABLE IF NOT EXISTS accounts(id text primary key references riders, email text unique not null, name text not null, salt text not null, password text not null);
 CREATE TABLE IF NOT EXISTS sessions(token text primary key, rider text references accounts, expires timestamptz not null);
 CREATE TABLE IF NOT EXISTS login_limits(email text primary key,hits int not null, reset_at timestamptz not null);
+CREATE TABLE IF NOT EXISTS google_accounts(subject text primary key, rider text unique not null references accounts);
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS account text REFERENCES accounts;
+CREATE UNIQUE INDEX IF NOT EXISTS driver_account ON drivers(account);
+CREATE TABLE IF NOT EXISTS driver_sessions(token text PRIMARY KEY, driver text REFERENCES drivers, expires timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS saved_places(rider text references accounts, label text, city text not null, place jsonb not null, primary key(rider,label));
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS rating smallint CHECK (rating BETWEEN 1 AND 5);
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS simulation float8;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS search_since timestamptz NOT NULL DEFAULT now();
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS driver_snapshot jsonb;
 ALTER TABLE trips DROP CONSTRAINT IF EXISTS trips_mode_check;
 ALTER TABLE trips ADD CONSTRAINT trips_mode_check CHECK(mode IN ('AC','NON_AC','AUTO','BIKE'));
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS payment text not null default 'cash';

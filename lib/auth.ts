@@ -23,7 +23,7 @@ export async function identify(session: string) {
   if (!session) return null;
   const [user] = await transaction((q) =>
     q(
-      "SELECT a.id,a.name,a.email FROM accounts a JOIN sessions s ON a.id=s.rider WHERE s.token=$1 AND s.expires>now()",
+      "SELECT a.id,a.name,a.email,EXISTS(SELECT 1 FROM google_accounts g WHERE g.rider=a.id) AS google, EXISTS(SELECT 1 FROM drivers d WHERE d.account=a.id) AS driver FROM accounts a JOIN sessions s ON a.id=s.rider WHERE s.token=$1 AND s.expires>now()",
       [digest(session)],
     ),
   );

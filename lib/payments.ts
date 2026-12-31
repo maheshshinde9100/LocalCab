@@ -6,7 +6,9 @@ export function paymentMode() {
   const id = process.env.RAZORPAY_KEY_ID;
   if (!id || !process.env.RAZORPAY_KEY_SECRET) return null;
   return id.startsWith("rzp_test_")
-    ? "test"
+    ? process.env.VERCEL_ENV === "production"
+      ? null
+      : "test"
     : !demo && id.startsWith("rzp_live_")
       ? "live"
       : null;
